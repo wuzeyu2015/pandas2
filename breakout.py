@@ -1,0 +1,68 @@
+"""
+通道突破策略 — 唐奇安通道
+
+突破 N 日最高价买入，跌破 M 日最低价卖出
+"""
+
+from common import *
+
+
+class DonchianChannel(bt.Indicator):
+    """唐奇安通道"""
+    lines = ('h', 'l', 'mid')
+    params = (('period', 20),)
+
+    def __init__(self):
+        self.l.h = bt.indicators.Highest(self.data.high, period=self.params.period)
+        self.l.l = bt.indicators.Lowest(self.data.low, period=self.params.period)
+        self.l.mid = (self.l.h + self.l.l) / 2.0
+
+
+class BreakoutStrategy(bt.Strategy):
+    """通道突破策略"""
+
+    params = (
+        ('period', 20),        # 入场通道
+        ('exit_period', 10),   # 离场通道
+    )
+
+    def __init__(self):
+        self.dataclose = self.datas[0].close
+        self.order = None
+        self.entry_ch = DonchianChannel(self.datas[0], period=self.params.period)
+        self.exit_ch = DonchianChannel(self.datas[0], period=self.params.exit_period)
+
+    def log(self, txt, dt=None, doprint=False):
+        if doprint:
+            dt = dt or self.datas[0].datetime.date(0)
+            print(f'{dt.isoformat()} | {txt}')
+
+    def notify_order(self, order):
+        if order.status in [order.Submitted, order.Accepted]:
+            return
+        if order.status in [order.Completed]:
+            self.log(f'{"买入" if order.isbuy() else "卖出"} {order.executed.size:.0f} @ {order.executed.price:.2f}', doprint=True)
+        elif order.status in [order.Canceled, order.Margin, order.Rejected]:
+            self.log('订单异常', doprint=True)
+        self.order = None
+
+    def next(self):
+        if self.order:
+            return
+        close = self.dataclose[0]
+        if not self.position:
+            if close > self.entry_ch.h[0]:
+                self.order = self.buy()
+                self.log(f'突破买入 ({close:.2f} > {self.entry_ch.h[0]:.2f})', doprint=True)
+        else:
+            if close < self.exit_ch.l[0]:
+                self.order = self.sell()
+                self.log(f'跌破卖出 ({close:.2f} < {self.exit_ch.l[0]:.2f})', doprint=True)
+
+    def stop(self):
+        self.log(f'结束 [period={self.params.period}] 资金:{self.broker.getvalue():.2f}', doprint=True)
+
+
+if __name__ == '__main__':
+    run_backtest(BreakoutStrategy, code='000300.SH', start='20250218', end='20260225',
+                 period=20, exit_period=10)
