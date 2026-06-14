@@ -1,9 +1,9 @@
 """
-低波动选股 — 每月选过去 20 日波动率最低的 10 只
+低波动选股 — 纯选股，不做回测
 
-因子: 过去 20 日收益率标准差（取负号，低波动得高分）
-调仓: 每月
-选股: Top 10 等权
+用法:
+    from selector_lowvol import select
+    select()   # 输出当前 Top 10
 """
 
 from selector_base import *
@@ -14,41 +14,29 @@ def calc_lowvol(df, window=20):
     close = df['close'].unstack('stock')
     ret = close.pct_change()
     vol = ret.rolling(window).std().stack().rename('lowvol')
-    return -vol  # 低波动得高分
+    return -vol
 
 
-def run():
-    print("低波动选股回测")
+def select(top_n=10, index_code='hs300'):
+    """纯选股：获取最新数据，算因子，输出当前 Top 10"""
+    print("低波动选股 (Low Volatility)")
     print("=" * 60)
 
-    df = fetch_universe()
+    df = fetch_universe(index_code=index_code, max_stocks=300)
     lv = calc_lowvol(df)
     df['signal'] = lv
-
-    df_result = df.dropna(subset=['signal'])
-    portfolio, metrics, picks, signals = simulate_rebalance(df_result, signal_col='signal', top_n=10)
-
-    print_selector_report("低波动选股 (Low Volatility)", metrics)
+    df = df.dropna(subset=['signal'])
 
     prices = df['close'].unstack('stock')
+    signals = df['signal'].unstack('stock')
+    last_date = signals.index[-1]
+
+    ranking = signals.loc[last_date].dropna().sort_values(ascending=False)
+    picks = [(s, ranking[s]) for s in ranking.head(top_n).index]
     print_latest_picks(picks, prices, "低波动选股")
 
-    import matplotlib.pyplot as plt
-    plt.figure(figsize=(14, 6))
-    plt.plot(portfolio.index, portfolio['value'], label='组合净值', linewidth=1.5, color='green')
-    plt.fill_between(portfolio.index, 1_000_000, portfolio['value'], alpha=0.15, color='green')
-    plt.title('低波动选股 — 组合净值曲线')
-    plt.xlabel('日期')
-    plt.ylabel('组合价值 (元)')
-    plt.legend()
-    plt.grid(alpha=0.3)
-    plt.tight_layout()
-    plt.savefig('output/selector_lowvol.png', dpi=150)
-    print("图表保存: output/selector_lowvol.png")
-    plt.close()
-
-    return metrics
+    return picks
 
 
 if __name__ == '__main__':
-    run()
+    select()
