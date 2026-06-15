@@ -1,13 +1,12 @@
 """
 pandas2 公共模块
 
-提供数据获取（JQData + Tushare）、字体配置、Backtrader 回测引擎
+数据源统一使用 AKShare（新浪）
 """
 
 import os
 import warnings
 import backtrader as bt
-import jqdatasdk
 import pandas as pd
 import numpy as np
 import matplotlib
@@ -25,15 +24,6 @@ if os.path.exists(font_path):
 else:
     plt.rcParams['font.sans-serif'] = ['Noto Sans CJK SC', 'WenQuanYi Micro Hei', 'SimHei']
     plt.rcParams['axes.unicode_minus'] = False
-
-# ─── JQData ───────────────────────────────────────────
-JQ_USER = os.getenv('JQ_USER', '18380280516')
-JQ_PASS = os.getenv('JQ_PASS', '306116315yY')
-jqdatasdk.auth(JQ_USER, JQ_PASS)
-
-# ─── Tushare ──────────────────────────────────────────
-TS_TOKEN = os.getenv('TS_TOKEN', '68bfb2cf8339b7530d8285e5929f6bfd240ce0adae5b2bc1e69632b0')
-_ts_pro = None
 
 # ─── 全量选股范围（宽基指数 + 申万行业 + 中证行业）───
 # 缩写 → (AKShare代码, 中文名, 分类)
@@ -134,15 +124,6 @@ def print_universe_menu():
     return "\n".join(lines)
 
 
-def ts_pro():
-    global _ts_pro
-    if _ts_pro is None:
-        import tushare as ts
-        ts.set_token(TS_TOKEN)
-        _ts_pro = ts.pro_api()
-    return _ts_pro
-
-
 def _to_jqcode(code):
     """统一转 JQData 格式 (XSHG/XSHE)"""
     if '.' in code:
@@ -162,25 +143,34 @@ def _to_jqcode(code):
         return f"{code}.XSHE"
 
 
-def _to_tscode(code):
-    """统一转 Tushare 格式 (SH/SZ)"""
-    if '.' in code:
-        sym, suffix = code.split('.')
-        suffix = suffix.upper().replace('XSHG', 'SH').replace('XSHE', 'SZ')
-        return f"{sym}.{suffix}"
-    if code.startswith('6'):
-        return f"{code}.SH"
-    elif code.startswith(('0', '2', '3')):
-        return f"{code}.SZ"
-    return f"{code}.SH"
-
-
 def _to_akcode(code):
     """统一转 AKShare 格式 (sh600519/sz000001)"""
     sym = code.split('.')[0]
     if code.startswith(('6', '9', '688')) or '.SH' in code or '.XSHG' in code:
         return f"sh{sym}"
     return f"sz{sym}"
+
+
+# ─── 股票名称查询 ────────────────────────────────────
+_NAME_CACHE = None
+
+_NAME_CACHE = {}
+_NAME_CACHE_TRIED = False
+
+def get_stock_name(code):
+    """获取股票中文名称（缓存 stock_info_a_code_name 的结果）"""
+    global _NAME_CACHE, _NAME_CACHE_TRIED
+    if not _NAME_CACHE_TRIED:
+        import akshare as ak
+        try:
+            df = ak.stock_info_a_code_name()
+            for _, r in df.iterrows():
+                _NAME_CACHE[str(r['code'])] = r['name']
+        except Exception:
+            pass
+        _NAME_CACHE_TRIED = True
+    sym = code.split('.')[0]
+    return _NAME_CACHE.get(sym, '')
 
 
 _SILENT = False  # 全局静默开关
@@ -197,119 +187,40 @@ def yesterday():
     return (datetime.now() - timedelta(days=1)).strftime('%Y%m%d')
 
 
-def GetStockDatApi(code, start='20250501', end=None, frequency='1d', source='auto'):
-    if end is None:
-        end = yesterday()
+def GetStockDatApi(code, start='20250501', end=None):
     """
-    获取单只股票日线数据
+    获取单只股票日线数据（AKShare 新浪源，前复权）
 
     Args:
-        code: 股票代码，如 600519 或 600519.SH
-        source: 'jqdata' / 'tushare' / 'auto' (JQData 优先，超出权限自动切 Tushare)
+        code: 股票代码，如 600519.XSHG / 000001.XSHE
+        start: 开始日期
+        end: 结束日期（默认昨日）
     """
-    if source == 'auto':
-        # JQData 权限 ~2026-02-27，超出时直接走 AKShare
-        end_num = end.replace('-', '')
-        if end_num > '20260301':
-            return GetStockDatApi(code, start, end, frequency, source='akshare')
-        df = GetStockDatApi(code, start, end, frequency, source='jqdata')
-        if not df.empty:
-            return df
-        return GetStockDatApi(code, start, end, frequency, source='akshare')
-
-    if source == 'jqdata':
-        jq_code = _to_jqcode(code)
-        try:
-            df = jqdatasdk.get_price(
-                jq_code, start_date=start, end_date=end,
-                fq='post', frequency=frequency,
-                fields=['open', 'close', 'low', 'high', 'volume'],
-                round=False
-            )
-        except Exception as e:
-            print(f"  JQData 失败 [{jq_code}]: {e}")
-            return pd.DataFrame()
-
+    if end is None:
+        end = yesterday()
+    ak_code = _to_akcode(code)
+    try:
+        import akshare as ak
+        df = ak.stock_zh_a_daily(symbol=ak_code, adjust='qfq',
+                                  start_date=start, end_date=end)
         if df.empty:
             return pd.DataFrame()
-
-        if not isinstance(df.index, pd.DatetimeIndex):
-            for col in ['time', 'day']:
-                if col in df.columns:
-                    df[col] = pd.to_datetime(df[col])
-                    df.set_index(col, inplace=True)
-                    break
-
-        for col in ['open', 'close', 'high', 'low', 'volume']:
-            if col in df.columns:
-                df[col] = df[col].astype(float)
-
-        print(f"  获取 {len(df)} 条 [JQData] {df.index[0].date()} ~ {df.index[-1].date()}")
+        df = df.set_index('date')
+        df.index = pd.to_datetime(df.index)
+        df = df[['open', 'high', 'low', 'close', 'volume']]
+        for col in df.columns:
+            df[col] = df[col].astype(float)
+        if not _SILENT:
+            print(f"  获取 {len(df)} 条 [AKShare] {df.index[0].date()} ~ {df.index[-1].date()}")
         return df
-
-    if source == 'tushare':
-        ts_code = _to_tscode(code)
-        try:
-            # Tushare 日线数据
-            df = ts_pro().daily(ts_code=ts_code, start_date=start, end_date=end)
-            if df.empty:
-                return pd.DataFrame()
-
-            df = df.rename(columns={
-                'trade_date': 'date', 'vol': 'volume',
-                'ts_code': 'stock',
-            })
-            df['date'] = pd.to_datetime(df['date'])
-            df = df.sort_values('date')
-            df = df.set_index('date')
-            df = df[['open', 'high', 'low', 'close', 'volume']]
-
-            # 尝试补齐前复权 (Tushare 默认不复权，但 adj_factor 接口限频)
-            try:
-                adj = ts_pro().adj_factor(ts_code=ts_code, start_date=start, end_date=end)
-                if not adj.empty:
-                    adj = adj.sort_values('trade_date')
-                    adj['adj_factor'] = adj['adj_factor'].astype(float)
-                    adj_ratio = adj['adj_factor'].iloc[-1] / adj['adj_factor']
-                    df = df.join(adj_ratio.rename('adj_ratio'), how='left')
-                    df['adj_ratio'] = df['adj_ratio'].fillna(1)
-                    for col in ['open', 'high', 'low', 'close']:
-                        df[col] = (df[col] * df['adj_ratio']).astype(float)
-                    df = df.drop(columns=['adj_ratio'])
-            except Exception:
-                pass  # 不复权也能用
-
-            if not _SILENT:
-                print(f"  获取 {len(df)} 条 [Tushare] {df.index[0].date()} ~ {df.index[-1].date()}")
-            return df
-        except Exception as e:
-            print(f"  Tushare 失败 [{ts_code}]: {e}")
-            return pd.DataFrame()
-
-    if source == 'akshare':
-        ak_code = _to_akcode(code)
-        try:
-            import akshare as ak
-            df = ak.stock_zh_a_daily(symbol=ak_code, adjust='qfq',
-                                      start_date=start, end_date=end)
-            if df.empty:
-                return pd.DataFrame()
-            df = df.set_index('date')
-            df.index = pd.to_datetime(df.index)
-            df = df[['open', 'high', 'low', 'close', 'volume']]
-            for col in df.columns:
-                df[col] = df[col].astype(float)
-            if not _SILENT:
-                print(f"  获取 {len(df)} 条 [AKShare] {df.index[0].date()} ~ {df.index[-1].date()}")
-            return df
-        except Exception as e:
-            if not _SILENT:
-                print(f"  AKShare 失败 [{ak_code}]: {e}")
-            return pd.DataFrame()
+    except Exception as e:
+        if not _SILENT:
+            print(f"  AKShare 失败 [{ak_code}]: {e}")
+        return pd.DataFrame()
 
 
-def get_universe_stocks(index_code='000300.XSHG', date='20251231'):
-    """获取指数成分股列表（带缓存）"""
+def get_universe_stocks(index_code='000300', date='20251231'):
+    """获取指数成分股列表（AKShare，带缓存）"""
     import hashlib
     cache_key = hashlib.md5(f"{index_code}_{date}".encode()).hexdigest()[:12]
     cache_file = f'.index_cache_{cache_key}.pkl'
@@ -320,28 +231,19 @@ def get_universe_stocks(index_code='000300.XSHG', date='20251231'):
         return stocks
 
     try:
-        stocks = jqdatasdk.get_index_stocks(index_code, date=date)
-        pd.to_pickle(stocks, cache_file)
-        print(f"获取 {len(stocks)} 只成分股 来自 {index_code}")
-        return stocks
+        import akshare as ak
+        sym = index_code.split('.')[0]
+        df_cons = ak.index_stock_cons(symbol=sym)
+        if df_cons is not None and not df_cons.empty:
+            col = [c for c in df_cons.columns if '代码' in c or 'code' in c.lower()][0]
+            stocks = df_cons[col].dropna().unique().tolist()
+            stocks = [_to_jqcode(s) for s in stocks]
+            pd.to_pickle(stocks, cache_file)
+            print(f"获取 {len(stocks)} 只成分股 来自 {sym}")
+            return stocks
     except Exception as e:
-        print(f"JQData 获取成分股失败: {e}")
-        # AKShare 备用
-        try:
-            import akshare as ak
-            sym = index_code.split('.')[0]  # 000300 → '000300'
-            df_cons = ak.index_stock_cons(symbol=sym)
-            if df_cons is not None and not df_cons.empty:
-                col = [c for c in df_cons.columns if '代码' in c or 'code' in c.lower()][0]
-                stocks = df_cons[col].dropna().unique().tolist()
-                # 转 JQData 格式
-                stocks = [_to_jqcode(s) for s in stocks]
-                pd.to_pickle(stocks, cache_file)
-                print(f"获取 {len(stocks)} 只成分股 来自 {sym} (AKShare)")
-                return stocks
-        except Exception as e2:
-            print(f"AKShare 备用也失败: {e2}")
-        return []
+        print(f"获取成分股失败 {index_code}: {e}")
+    return []
 
 
 def fetch_multi_stock(codes, start='20250501', end='20260529'):

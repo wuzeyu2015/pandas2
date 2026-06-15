@@ -186,11 +186,7 @@ def select_stocks_from_sectors(etf_picks=None, top_n_etf=5, top_n_stock=3):
 
         print(f"  {sector_name} ({etf_code}): α 动量 Top {top_n_stock}")
         for s_code, s_score in top:
-            try:
-                info = jqdatasdk.get_security_info(s_code)
-                s_name = info.display_name if info else ''
-            except Exception:
-                s_name = ''
+            s_name = get_stock_name(s_code)
             price = close_s[s_code].iloc[-1]
             print(f"    {s_code} {s_name:>8} {price:>8.2f}  动量 {s_score:+.4f}")
             all_picks.append((s_code, s_score, etf_code, sector_name))

@@ -4,6 +4,7 @@
 用法:
     python run.py                        # 交互式菜单
     python run.py sync                   # 同步数据到最新
+    python run.py clean                  # 删除所有缓存
     python run.py select 5               # 动量选股
     python run.py select 5 zz500         # 中证500动量选股
     python run.py backtest 5             # 动量选股回测
@@ -221,10 +222,73 @@ def run_sync():
         print(f"  BVPS缓存完成: {len(df_fund)} 只")
         cache_log.append(f"基本面: Sina BVPS+ROE 缓存 ({len(df_fund)}只)")
 
+    # ─── 股息率（AKShare stock_dividend_cninfo 按最近完整财年）
+    print("\n▶ 同步股息率...")
+    # 已有数据的 + 之前确认无分红的，都跳过
+    tried_col = 'div_tried'
+    if tried_col not in df_fund.columns:
+        df_fund[tried_col] = False
+    have_div = df_fund['div_yield'].notna() if 'div_yield' in df_fund.columns else pd.Series(False, index=df_fund.index)
+    need_fetch = df_fund[~have_div & ~df_fund[tried_col]].index.tolist()
+    if not need_fetch:
+        n_have = have_div.sum()
+        n_skip = df_fund[tried_col].sum()
+        cache_log.append(f"股息率: {n_have}只有数据, {n_skip}只无分红(跳过)")
+    else:
+        print(f"  需要补充 {len(need_fetch)} 只...")
+        import akshare as ak
+        ok = 0
+        for i, stock in enumerate(need_fetch):
+            sym = stock.split('.')[0]
+            try:
+                df_d = ak.stock_dividend_cninfo(symbol=sym)
+                if not df_d.empty and '分红类型' in df_d.columns:
+                    annual = df_d[df_d['分红类型'].str.contains('年度', na=False)]
+                    if not annual.empty:
+                        years = annual['报告时间'].str.extract(r'(\d{4})')[0].unique()
+                        if len(years) > 0:
+                            latest_fy = sorted(years)[-1]
+                            fy_data = df_d[df_d['报告时间'].str.contains(latest_fy)]
+                            total_div = fy_data['派息比例'].sum()
+                            if total_div > 0 and stock in prices.columns:
+                                cp = prices[stock].iloc[-1]
+                                if pd.notna(cp) and cp > 0:
+                                    df_fund.loc[stock, 'div_yield'] = total_div / 10 / cp * 100
+                                    ok += 1
+                                    df_fund.loc[stock, tried_col] = True
+            except Exception:
+                pass
+            df_fund.loc[stock, tried_col] = True  # 不管成功失败，标记已尝试
+            if (i+1) % 200 == 0:
+                print(f"  进度: {i+1}/{len(need_fetch)} (成功{ok}只)")
+        pd.to_pickle(df_fund, FO_CACHE)
+        n_have = df_fund['div_yield'].notna().sum()
+        n_tried = df_fund[tried_col].sum()
+        cache_log.append(f"股息率: AKShare → {n_have}只有数据, {n_tried}只已尝试")
+
     print("\n" + "=" * 50)
     for msg in cache_log:
         print(f"  ✅ {msg}")
     print("=" * 50)
+
+
+def run_clean():
+    """删除所有缓存数据"""
+    import glob
+    cache_files = (
+        ['data_cache.pkl', 'etf_cache.pkl', '.fundamentals_cache.pkl'] +
+        glob.glob('.index_cache_*.pkl')
+    )
+    removed = 0
+    for f in cache_files:
+        if os.path.exists(f):
+            os.remove(f)
+            removed += 1
+            print(f"  🗑  {f}")
+    if removed:
+        print(f"\n  已删除 {removed} 个缓存文件，下次运行将重新构建")
+    else:
+        print("  无缓存文件")
 
 
 # ─── 命令分发 ────────────────────────────────────────
@@ -268,6 +332,9 @@ def dispatch(args):
     elif cmd == 'sync':
         run_sync()
 
+    elif cmd == 'clean':
+        run_clean()
+
     else:
         return False
     return True
@@ -281,8 +348,9 @@ def menu():
         print("  个股策略工具箱")
         print("=" * 50)
         print()
-        print("  【数据同步】")
+        print("  【数据管理】")
         print("    sync                   — 同步 A 股 + ETF 数据到最新")
+        print("    clean                  — 删除所有缓存数据")
         print()
         print("  【Pipeline 全流程】①→②→③")
         print("    pipeline")
@@ -326,7 +394,7 @@ def menu():
             break
 
         if not dispatch(raw.split()):
-            print("无效命令，请输入 sync / pipeline / select N / timing N code / sector / backtest N")
+            print("无效命令，请输入 sync / clean / pipeline / select N / timing N code / sector / backtest N")
 
 
 # ─── CLI 命令行模式 ────────────────────────────────────

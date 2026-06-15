@@ -35,6 +35,26 @@ def select(top_n=10, index_code='000300', max_stocks=500):
     close = df['close'].unstack('stock')
     high = df['high'].unstack('stock')
 
+    # 标记除权日：单日涨跌 > 18% 视为数据跳空
+    daily_ret = close.pct_change()
+    bad_mask = daily_ret.abs() > 0.18
+    # 除权后20天内排除（MA20窗口被除权前高价扭曲）
+    exclude_stocks = set()
+    for col in close.columns:
+        bad_dates = bad_mask.index[bad_mask[col]]
+        if not bad_dates.empty:
+            latest_bad = bad_dates[-1]
+            # 如果最近20天内有除权，排除该股票
+            if (close.index[-1] - latest_bad).days <= 25:
+                exclude_stocks.add(col)
+    # 排除有除权的股票
+    stocks_clean = [c for c in close.columns if c not in exclude_stocks]
+    close = close[stocks_clean]
+    high = high[stocks_clean]
+    if close.empty:
+        print("  所有股票均因除权被排除")
+        return []
+
     # 乖离率 = (close - MA20) / MA20
     ma20 = close.rolling(20).mean()
     bias = ((close - ma20) / ma20).iloc[-1].rename('bias')

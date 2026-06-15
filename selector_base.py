@@ -10,7 +10,7 @@ import time
 import numpy as np
 import pandas as pd
 from common import *
-from common import _to_tscode, _to_jqcode, resolve_universe
+from common import _to_jqcode, resolve_universe, get_stock_name
 
 CACHE_FILE = 'data_cache.pkl'
 
@@ -72,102 +72,107 @@ def fetch_universe(index_code='000300', start='20250501', end=None, max_stocks=N
 def _has_trade_days(cached_end, want_end):
     """检查日期区间是否有交易日"""
     try:
-        all_days = jqdatasdk.get_all_trade_days()
-        return any(cached_end < d <= want_end for d in all_days)
+        import akshare as ak
+        df = ak.tool_trade_date_hist_sina()
+        trade_days = pd.to_datetime(df['trade_date'])
+        return any((cached_end < d.date() <= want_end) for d in trade_days)
     except Exception:
         return True
 
 
 def _build_cache(start, end):
-    """全 A 股全量提取"""
+    """全 A 股全量提取（AKShare 新浪源，前复权）"""
+    import akshare as ak
+    import concurrent.futures
     silence(True)
 
-    all_stocks = jqdatasdk.get_all_securities(['stock']).index.tolist()
+    # 获取全市场列表
+    df_list = ak.stock_info_a_code_name()
+    all_stocks = df_list['code'].tolist()
     print(f"  共 {len(all_stocks)} 只 A 股")
 
-    # JQData 批量历史
-    JQ_END = '20260227'
     all_dfs = []
     t0 = time.time()
-    for i, code in enumerate(all_stocks):
+
+    def fetch_stock(sym):
+        prefix = 'sh' if sym.startswith(('6', '9')) else 'sz'
         try:
-            df = jqdatasdk.get_price(code, start_date=start, end_date=JQ_END,
-                                      fq='post', frequency='1d',
-                                      fields=['open', 'close', 'low', 'high', 'volume'],
-                                      round=False)
+            df = ak.stock_zh_a_daily(symbol=f'{prefix}{sym}', adjust='qfq',
+                                      start_date=start, end_date=end)
             if not df.empty:
-                df['stock'] = code
-                all_dfs.append(df)
+                df['stock'] = _to_jqcode(sym)
+                return df[['date', 'stock', 'open', 'high', 'low', 'close', 'volume']]
         except Exception:
             pass
-        if (i + 1) % 500 == 0:
-            print(f"  JQ进度: {i+1}/{len(all_stocks)} ({time.time()-t0:.0f}s)")
+        return None
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as ex:
+        results = list(ex.map(fetch_stock, all_stocks))
+        for i, r in enumerate(results):
+            if r is not None:
+                all_dfs.append(r)
+            if (i + 1) % 500 == 0:
+                print(f"  进度: {i+1}/{len(all_stocks)} ({len(all_dfs)}成功, {time.time()-t0:.0f}s)")
 
     if not all_dfs:
-        print("  JQData 无数据")
+        print("  AKShare 无数据")
         return
 
-    df_hist = pd.concat(all_dfs).reset_index().rename(columns={'index': 'date'})
-    print(f"  JQData: {len(df_hist)}行 {df_hist.date.nunique()}天")
-
-    pd.to_pickle(df_hist.set_index(['date', 'stock']).sort_index(), CACHE_FILE)
-    print(f"  已保存 {CACHE_FILE}")
-
-    # Tushare 补充最新
-    _supplement_cache(None, pd.Timestamp('20260227').date(), pd.Timestamp(end).date())
+    df_hist = pd.concat(all_dfs)
+    df_hist['date'] = pd.to_datetime(df_hist['date'])
+    for col in ['open', 'high', 'low', 'close', 'volume']:
+        df_hist[col] = df_hist[col].astype(float)
+    df_hist = df_hist.set_index(['date', 'stock']).sort_index()
+    pd.to_pickle(df_hist, CACHE_FILE)
+    print(f"  已保存 {CACHE_FILE} ({len(df_hist)}行, {df_hist.index.get_level_values('stock').nunique()}只)")
 
 
 def _supplement_cache(df_cache, cached_end, want_end):
-    """Tushare 按交易日补充全市场数据"""
-    import tushare as ts
+    """AKShare 增量补充缺失交易日数据"""
+    import akshare as ak
+    import concurrent.futures
     silence(True)
 
-    # 获取交易日列表
-    trade_dates = []
-    try:
-        all_days = jqdatasdk.get_all_trade_days()
-        trade_dates = [d.strftime('%Y%m%d') for d in all_days
-                       if cached_end < d <= want_end]
-    except Exception:
-        pass
-    if not trade_dates:
-        # 备用：pandas 生成工作日
-        all_days = pd.bdate_range(start=cached_end + pd.Timedelta(days=1),
-                                  end=want_end)
-        trade_dates = [d.strftime('%Y%m%d') for d in all_days]
+    df_list = ak.stock_info_a_code_name()
+    all_stocks = df_list['code'].tolist()
+    print(f"  补充 {len(all_stocks)} 只, {cached_end}~{want_end}...")
 
-    if not trade_dates:
-        return
-
-    print(f"  Tushare 补充 {len(trade_dates)} 个交易日...")
-    pro = ts.pro_api('68bfb2cf8339b7530d8285e5929f6bfd240ce0adae5b2bc1e69632b0')
     all_new = []
+    t0 = time.time()
 
-    for i, td in enumerate(trade_dates):
+    def fetch_stock(sym):
+        prefix = 'sh' if sym.startswith(('6', '9')) else 'sz'
         try:
-            raw = pro.daily(trade_date=td)
-            if raw.empty:
-                continue
-            raw = raw.rename(columns={'ts_code': 'stock', 'trade_date': 'date', 'vol': 'volume'})
-            raw['date'] = pd.to_datetime(raw['date'])
-            # 统一代码格式：Tushare 的 SH/SZ → JQData 的 XSHG/XSHE
-            raw['stock'] = raw['stock'].apply(_to_jqcode)
-            all_new.append(raw[['date', 'stock', 'open', 'high', 'low', 'close', 'volume']])
+            df = ak.stock_zh_a_daily(symbol=f'{prefix}{sym}', adjust='qfq',
+                                      start_date=cached_end.strftime('%Y%m%d'),
+                                      end_date=want_end.strftime('%Y%m%d'))
+            if not df.empty:
+                df = df[pd.to_datetime(df['date']).dt.date > cached_end]
+                if not df.empty:
+                    df['stock'] = _to_jqcode(sym)
+                    return df[['date', 'stock', 'open', 'high', 'low', 'close', 'volume']]
         except Exception:
             pass
-        time.sleep(0.35)
-        if (i + 1) % 20 == 0:
-            print(f"  Tushare进度: {i+1}/{len(trade_dates)}")
+        return None
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as ex:
+        results = list(ex.map(fetch_stock, all_stocks))
+        for i, r in enumerate(results):
+            if r is not None:
+                all_new.append(r)
+            if (i + 1) % 500 == 0:
+                print(f"  进度: {i+1}/{len(all_stocks)} ({len(all_new)}成功, {time.time()-t0:.0f}s)")
 
     if not all_new:
         print("  无需补充")
         return
 
-    df_new = pd.concat(all_new).set_index(['date', 'stock']).sort_index()
+    df_new = pd.concat(all_new)
+    df_new['date'] = pd.to_datetime(df_new['date'])
     for col in ['open', 'high', 'low', 'close', 'volume']:
         df_new[col] = df_new[col].astype(float)
+    df_new = df_new.set_index(['date', 'stock']).sort_index()
 
-    # 合并
     if df_cache is not None:
         df_full = pd.concat([df_cache, df_new])
         df_full = df_full[~df_full.index.duplicated(keep='last')].sort_index()
@@ -175,7 +180,7 @@ def _supplement_cache(df_cache, cached_end, want_end):
         df_full = df_new
 
     pd.to_pickle(df_full, CACHE_FILE)
-    print(f"  缓存已更新到 {want_end} ({len(df_full)}行)")
+    print(f"  缓存已更新 ({len(df_full)}行)")
 
 
 # ─── 因子工具 ───────────────────────────────────────
@@ -285,12 +290,7 @@ def print_latest_picks(picks, prices, name):
     print(f"{'排名':>4} {'代码':>12} {'名称':>10} {'收盘价':>8} {'信号值':>10}")
     print("-" * 50)
     for i, (stock, score) in enumerate(picks, 1):
-        name_str = ""
-        try:
-            info = jqdatasdk.get_security_info(stock)
-            name_str = info.display_name if info else ""
-        except Exception:
-            pass
+        name_str = get_stock_name(stock)
         close = prices[stock].iloc[-1] if stock in prices.columns else 0
         print(f"{i:>4} {stock:>12} {name_str:>10} {close:>8.2f} {score:>10.4f}")
     print()
