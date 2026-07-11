@@ -11,25 +11,28 @@ jqdatasdk.auth(jq_user, jq_pass)
 
 
 def test(name, func):
+    t0 = time.time()
     try:
         result = func()
+        t = time.time() - t0
         if result is not None:
             if isinstance(result, pd.DataFrame):
-                print(f"  ✅ {name}: {len(result)} 行 x {len(result.columns)} 列")
+                print(f"  ✅ {name}: {len(result)} 行 x {len(result.columns)} 列, {t:.1f}s")
                 print(f"     列: {result.columns.tolist()[:8]}")
             elif isinstance(result, list):
-                print(f"  ✅ {name}: {len(result)} 条, 前3={result[:3]}")
+                print(f"  ✅ {name}: {len(result)} 条, 前3={result[:3]}, {t:.1f}s")
             else:
-                print(f"  ✅ {name}: {type(result).__name__} = {str(result)[:60]}")
+                print(f"  ✅ {name}: {type(result).__name__} = {str(result)[:60]}, {t:.1f}s")
             return result
         else:
-            print(f"  ⚠️  {name}: 返回空")
+            print(f"  ⚠️  {name}: 返回空, {t:.1f}s")
     except Exception as e:
+        t = time.time() - t0
         msg = str(e)
         if '超过' in msg and '查询限制' in msg:
-            print(f"  ⏳ {name}: 日限额超限")
+            print(f"  ⏳ {name}: 日限额超限, {t:.1f}s")
         else:
-            print(f"  ❌ {name}: {msg[:80]}")
+            print(f"  ❌ {name}: {msg[:80]}, {t:.1f}s")
     return None
 
 

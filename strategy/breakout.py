@@ -1,22 +1,31 @@
 """
-布林带策略 — 下轨买入 / 上轨卖出
+通道突破策略 — 唐奇安通道
 """
 
 from common import *
 
 
-class BollingerStrategy(bt.Strategy):
+class DonchianChannel(bt.Indicator):
+    lines = ('h', 'l', 'mid')
+    params = (('period', 20),)
+
+    def __init__(self):
+        self.l.h = bt.indicators.Highest(self.data.high, period=self.params.period)
+        self.l.l = bt.indicators.Lowest(self.data.low, period=self.params.period)
+        self.l.mid = (self.l.h + self.l.l) / 2.0
+
+
+class BreakoutStrategy(bt.Strategy):
     params = (
         ('period', 20),
-        ('devfactor', 2.0),
+        ('exit_period', 10),
     )
 
     def __init__(self):
         self.dataclose = self.datas[0].close
         self.order = None
-        self.boll = bt.indicators.BollingerBands(self.datas[0],
-                                                 period=self.params.period,
-                                                 devfactor=self.params.devfactor)
+        self.entry_ch = DonchianChannel(self.datas[0], period=self.params.period)
+        self.exit_ch = DonchianChannel(self.datas[0], period=self.params.exit_period)
         self.trades_log = []
 
     def notify_order(self, order):
@@ -31,24 +40,16 @@ class BollingerStrategy(bt.Strategy):
         if self.order:
             return
         close = self.dataclose[0]
-        top = self.boll.lines.top[0]
-        mid = self.boll.lines.mid[0]
-        bot = self.boll.lines.bot[0]
-
         if not self.position:
-            if close <= bot:
-                cash = self.broker.getcash()
-                size = (cash * 0.95) / close
-                self.order = self.buy(size=size)
+            if close > self.entry_ch.h[0]:
+                self.order = self.buy()
         else:
-            if close >= top:
-                self.order = self.sell(size=self.position.size)
-            elif close <= mid and self.position.size > 0:
-                self.order = self.sell(size=self.position.size // 2)
+            if close < self.exit_ch.l[0]:
+                self.order = self.sell()
 
     def stop(self):
         trades = ', '.join(self.trades_log[-5:])
-        print(f"  [布林带 {self.params.period}/{self.params.devfactor}] "
+        print(f"  [通道突破 {self.params.period}/{self.params.exit_period}] "
               f"交易: {len(self.trades_log)}笔  资金: {self.broker.getvalue():.2f}  "
               f"({(self.broker.getvalue() - self.broker.startingcash) / self.broker.startingcash * 100:+.2f}%)")
         if self.trades_log:
@@ -56,5 +57,5 @@ class BollingerStrategy(bt.Strategy):
 
 
 if __name__ == '__main__':
-    run_backtest(BollingerStrategy, code='000300.SH', start='20250501', end='20260529',
-                 period=20, devfactor=2.0)
+    run_backtest(BreakoutStrategy, code='000300.SH', start='20250501', end=None,
+                 period=20, exit_period=10)

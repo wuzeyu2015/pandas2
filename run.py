@@ -5,11 +5,15 @@
     python run.py                        # 交互式菜单
     python run.py sync                   # 同步数据到最新
     python run.py clean                  # 删除所有缓存
-    python run.py select 5               # 动量选股
-    python run.py select 5 zz500         # 中证500动量选股
+    python run.py dump 600519            # 导出个股行情 (output/dump_600519.md)
+    python run.py dump 512800            # 导出ETF行情
+    python run.py select 5               # 动量选股 (全A, 默认10只)
+    python run.py select 5 20            # 动量选股 (全A, 取20只)
+    python run.py select 5 hs300         # 沪深300 动量选股
+    python run.py select 5 zz500 20      # 中证500 动量选股 (取20只)
+    python run.py select 11 pb_roe 5     # 价值选股 PB-ROE Top 5
     python run.py backtest 5             # 动量选股回测
     python run.py timing 1 600519        # 双均线择时
-    python run.py pipeline               # 全流程
     python run.py sector etf             # ETF轮动
     python run.py sector history         # 板块历史
 """
@@ -20,20 +24,20 @@ from common import resolve_universe, yesterday
 
 # ─── 策略配置 ──────────────────────────────────────────
 SELECTORS = [
-    ('5', 'selector_momentum', '动量选股', '选过去涨幅最高的 10 只'),
-    ('6', 'selector_lowvol', '低波动选股', '选波动率最低的 10 只'),
-    ('7', 'selector_multi', '多因子选股', '动量+低波动+EP 综合打分'),
-    ('8', 'selector_reversal', '短期反转', '过去5日跌幅最大的10只'),
-    ('9', 'selector_oversold', '超跌反弹', '乖离率+RSI+回撤 超卖标的'),
-    ('10', 'selector_meanrevert', '均值回归', '布林带Z-score < -1.5'),
-    ('11', 'selector_value', '价值选股', 'PB-ROE / 破净高股息'),
+    ('5', 'factor.momentum', '动量选股', '选过去涨幅最高的 10 只'),
+    ('6', 'factor.lowvol', '低波动选股', '选波动率最低的 10 只'),
+    ('7', 'factor.multi', '多因子选股', '动量+低波动综合打分'),
+    ('8', 'factor.reversal', '短期反转', '过去5日跌幅最大的10只'),
+    ('9', 'factor.oversold', '超跌反弹', '乖离率+RSI+回撤 超卖标的'),
+    ('10', 'factor.meanrevert', '均值回归', '布林带Z-score < -1.5'),
+    ('11', 'factor.value', '价值选股', 'PB-ROE / 破净高股息'),
 ]
 
 TIMING_STRATS = [
-    ('1', 'ma_cross', 'MaCrossStrategy', '双均线交叉', '金叉买入/死叉卖出', {'fast': 10, 'slow': 30}),
-    ('2', 'breakout', 'BreakoutStrategy', '通道突破', '突破N日高点买入/跌破低点卖出', {'period': 20, 'exit_period': 10}),
-    ('3', 'macd_strategy', 'MacdStrategy', 'MACD 策略', 'MACD金叉/死叉', {'fast': 12, 'slow': 26, 'signal': 9}),
-    ('4', 'bollinger', 'BollingerStrategy', '布林带', '下轨买入/上轨卖出', {'period': 20, 'devfactor': 2.0}),
+    ('1', 'strategy.ma_cross', 'MaCrossStrategy', '双均线交叉', '金叉买入/死叉卖出', {'fast': 10, 'slow': 30}),
+    ('2', 'strategy.breakout', 'BreakoutStrategy', '通道突破', '突破N日高点买入/跌破低点卖出', {'period': 20, 'exit_period': 10}),
+    ('3', 'strategy.macd_strategy', 'MacdStrategy', 'MACD 策略', 'MACD金叉/死叉', {'fast': 12, 'slow': 26, 'signal': 9}),
+    ('4', 'strategy.bollinger', 'BollingerStrategy', '布林带', '下轨买入/上轨卖出', {'period': 20, 'devfactor': 2.0}),
 ]
 
 
@@ -42,12 +46,8 @@ TIMING_STRATS = [
 def run_select(choice, index_code=None, **kwargs):
     """运行选股"""
     idx = resolve_universe(index_code)
-    for num, mod_name, *_ in SELECTORS:
-        if num == choice:
-            mod = __import__(mod_name)
-            mod.select(index_code=idx, **kwargs)
-            return
-    print("无效选择")
+    import selector as sel
+    sel.run(int(choice), index_code=idx, **kwargs)
 
 
 def run_backtest(choice):
@@ -61,9 +61,10 @@ def run_backtest(choice):
 
 def run_timing(choice, code):
     """运行择时回测"""
+    import importlib
     for num, mod_name, cls_name, *_ in TIMING_STRATS:
         if num == choice:
-            mod = __import__(mod_name)
+            mod = importlib.import_module(mod_name)
             cls = getattr(mod, cls_name)
             from common import run_backtest
             run_backtest(cls, code=code, start='20250501', end=None)
@@ -73,7 +74,7 @@ def run_timing(choice, code):
 
 def run_sector(cmd, *args):
     """运行板块轮动"""
-    import selector_sector as ss
+    from sector import sector as ss
     if cmd in ('etf', 'select'):
         ss.select_etf()
     elif cmd == 'history':
@@ -85,14 +86,12 @@ def run_sector(cmd, *args):
         print("  sector history [month|week|day] [期数] — 导出轮动走势 MD")
 
 
-def run_pipeline():
-    import pipeline
-    pipeline.run_pipeline()
 
 
 def run_sync():
     """同步所有数据到最新"""
     import time
+    import threading
     import pandas as pd
     from common import yesterday
 
@@ -101,21 +100,27 @@ def run_sync():
 
     # ─── A 股 ───
     print("\n▶ 同步 A 股缓存...")
-    from selector_base import _supplement_cache, CACHE_FILE
-    df = pd.read_pickle(CACHE_FILE)
-    cached_end = df.index.get_level_values('date').max().date()
-    if cached_end < want_end:
-        _supplement_cache(df, cached_end, want_end)
+    from selector_base import _supplement_cache, _build_cache, CACHE_FILE
+    if not os.path.exists(CACHE_FILE):
+        print("  缓存不存在，首次构建...")
+        _build_cache('20250501', yesterday())
         df = pd.read_pickle(CACHE_FILE)
-        cache_log.append(f"A股: {df.index.get_level_values('date').max().date()} ({len(df)}行)")
+        cache_log.append(f"A股: 新建 ({df.index.get_level_values('date').nunique()}天, {df.index.get_level_values('stock').nunique()}只)")
     else:
-        cache_log.append(f"A股: 已最新 ({cached_end})")
+        df = pd.read_pickle(CACHE_FILE)
+        cached_end = df.index.get_level_values('date').max().date()
+        if cached_end < want_end:
+            _supplement_cache(df, cached_end, want_end)
+            df = pd.read_pickle(CACHE_FILE)
+            cache_log.append(f"A股: {df.index.get_level_values('date').max().date()} ({len(df)}行)")
+        else:
+            cache_log.append(f"A股: 已最新 ({cached_end})")
 
     # ─── ETF ───
     print("\n▶ 同步 ETF 缓存...")
     import akshare as ak
-    from selector_sector import ETF_POOL
-    etf_cache = 'etf_cache.pkl'
+    from sector.sector import ETF_POOL
+    etf_cache = 'data/etf.pkl'
     if os.path.exists(etf_cache):
         df_etf = pd.read_pickle(etf_cache)
         cached_end_etf = df_etf.index.get_level_values('date').max().date()
@@ -164,7 +169,7 @@ def run_sync():
 
     # ─── 基本面数据（BVPS + 实时PB + ROE）───
     print("\n▶ 同步基本面数据...")
-    FO_CACHE = '.fundamentals_cache.pkl'
+    FO_CACHE = 'data/fundamentals.pkl'
     df_cache = pd.read_pickle(CACHE_FILE)
     all_stocks = df_cache.index.get_level_values('stock').unique().tolist()
     prices = df_cache['close'].unstack('stock')
@@ -185,36 +190,44 @@ def run_sync():
         cache_log.append(f"基本面: BVPS缓存+最新价→实时PB ({len(df_fund)}只, {latest_date})")
     else:
         # 首次：从 Sina stock_financial_abstract 构建
-        print(f"  首次构建 BVPS+ROE 缓存, {len(all_stocks)} 只, 约需 30~60 分钟...")
+        print(f"  首次构建 BVPS+ROE 缓存, {len(all_stocks)} 只, 启动 16 线程...")
         import akshare as ak
-        import time as _time
+        import concurrent.futures
         records = []
-        for i, stock in enumerate(all_stocks):
+        lock = threading.Lock()
+        t0 = time.time()
+
+        def _fetch_one(stock):
             sym = stock.split('.')[0]
             try:
                 df = ak.stock_financial_abstract(symbol=sym)
                 cols = [c for c in df.columns if c.isdigit() and len(c) == 8]
                 if not cols:
-                    continue
+                    return None
                 latest = cols[0]
-                # BVPS
                 bvps = df[df['指标'] == '每股净资产'][latest].values[0]
                 bvps = float(bvps) if pd.notna(bvps) else None
                 if not bvps or bvps <= 0:
-                    continue
-                # ROE = 净利润 / 净资产 (取最近完整年报或最新期)
+                    return None
                 ni = df[df['指标'] == '净利润'][latest].values[0]
                 na = df[df['指标'] == '股东权益合计(净资产)'][latest].values[0]
                 roe = (float(ni) / float(na)) * 100 if pd.notna(ni) and pd.notna(na) and float(na) > 0 else None
-                # 当前价
                 cp = prices[stock].iloc[-1] if stock in prices.columns else None
                 pb = cp / bvps if pd.notna(cp) and cp > 0 else None
-                records.append({'stock': stock, 'bvps': bvps, 'pb': pb, 'roe': roe})
+                return {'stock': stock, 'bvps': bvps, 'pb': pb, 'roe': roe}
             except Exception:
                 pass
-            if (i+1) % 200 == 0:
-                print(f"  进度: {i+1}/{len(all_stocks)} (成功{len(records)}只)")
-            _time.sleep(0.12)
+            return None
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=16) as executor:
+            futures = [executor.submit(_fetch_one, s) for s in all_stocks]
+            for i, f in enumerate(concurrent.futures.as_completed(futures), 1):
+                result = f.result()
+                if result is not None:
+                    with lock:
+                        records.append(result)
+                if i % 500 == 0:
+                    print(f"  进度: {i}/{len(all_stocks)} (成功{len(records)}只, {time.time()-t0:.0f}s)")
 
         df_fund = pd.DataFrame(records).set_index('stock')
         df_fund['fund_date'] = df_cache.index.get_level_values('date').max().strftime('%Y-%m-%d')
@@ -224,47 +237,53 @@ def run_sync():
 
     # ─── 股息率（AKShare stock_dividend_cninfo 按最近完整财年）
     print("\n▶ 同步股息率...")
-    # 已有数据的 + 之前确认无分红的，都跳过
-    tried_col = 'div_tried'
-    if tried_col not in df_fund.columns:
-        df_fund[tried_col] = False
-    have_div = df_fund['div_yield'].notna() if 'div_yield' in df_fund.columns else pd.Series(False, index=df_fund.index)
-    need_fetch = df_fund[~have_div & ~df_fund[tried_col]].index.tolist()
-    if not need_fetch:
-        n_have = have_div.sum()
-        n_skip = df_fund[tried_col].sum()
-        cache_log.append(f"股息率: {n_have}只有数据, {n_skip}只无分红(跳过)")
-    else:
-        print(f"  需要补充 {len(need_fetch)} 只...")
-        import akshare as ak
-        ok = 0
-        for i, stock in enumerate(need_fetch):
-            sym = stock.split('.')[0]
-            try:
-                df_d = ak.stock_dividend_cninfo(symbol=sym)
-                if not df_d.empty and '分红类型' in df_d.columns:
-                    annual = df_d[df_d['分红类型'].str.contains('年度', na=False)]
-                    if not annual.empty:
-                        years = annual['报告时间'].str.extract(r'(\d{4})')[0].unique()
-                        if len(years) > 0:
-                            latest_fy = sorted(years)[-1]
-                            fy_data = df_d[df_d['报告时间'].str.contains(latest_fy)]
-                            total_div = fy_data['派息比例'].sum()
-                            if total_div > 0 and stock in prices.columns:
-                                cp = prices[stock].iloc[-1]
-                                if pd.notna(cp) and cp > 0:
-                                    df_fund.loc[stock, 'div_yield'] = total_div / 10 / cp * 100
-                                    ok += 1
-                                    df_fund.loc[stock, tried_col] = True
-            except Exception:
-                pass
-            df_fund.loc[stock, tried_col] = True  # 不管成功失败，标记已尝试
-            if (i+1) % 200 == 0:
-                print(f"  进度: {i+1}/{len(need_fetch)} (成功{ok}只)")
-        pd.to_pickle(df_fund, FO_CACHE)
-        n_have = df_fund['div_yield'].notna().sum()
-        n_tried = df_fund[tried_col].sum()
-        cache_log.append(f"股息率: AKShare → {n_have}只有数据, {n_tried}只已尝试")
+    # 全量拉取：之前有无分红的都重新查（股票可能新增分红）
+    all_stocks = df_fund.index.tolist()
+    print(f"  全量更新 {len(all_stocks)} 只, 启动 16 线程...")
+    import akshare as ak
+    import concurrent.futures
+    results = []
+    lock = threading.Lock()
+    t0 = time.time()
+
+    def _fetch_one(stock):
+        sym = stock.split('.')[0]
+        try:
+            df_d = ak.stock_dividend_cninfo(symbol=sym)
+            if not df_d.empty and '分红类型' in df_d.columns:
+                annual = df_d[df_d['分红类型'].str.contains('年度', na=False)]
+                if not annual.empty:
+                    years = annual['报告时间'].str.extract(r'(\d{4})')[0].unique()
+                    if len(years) > 0:
+                        latest_fy = sorted(years)[-1]
+                        fy_data = df_d[df_d['报告时间'].str.contains(latest_fy)]
+                        total_div = fy_data['派息比例'].sum()
+                        if total_div > 0 and stock in prices.columns:
+                            cp = prices[stock].iloc[-1]
+                            if pd.notna(cp) and cp > 0:
+                                return {'stock': stock, 'div_yield': total_div / 10 / cp * 100}
+        except Exception:
+            pass
+        return {'stock': stock, 'div_yield': None}
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=16) as executor:
+        futures = [executor.submit(_fetch_one, s) for s in all_stocks]
+        for i, f in enumerate(concurrent.futures.as_completed(futures), 1):
+            with lock:
+                results.append(f.result())
+            if i % 500 == 0:
+                _ok = sum(1 for r in results if r['div_yield'] is not None)
+                print(f"  进度: {i}/{len(all_stocks)} (成功{_ok}只, {time.time()-t0:.0f}s)")
+
+    for r in results:
+        if r['div_yield'] is not None:
+            df_fund.loc[r['stock'], 'div_yield'] = r['div_yield']
+        else:
+            df_fund.loc[r['stock'], 'div_yield'] = None
+
+    pd.to_pickle(df_fund, FO_CACHE)
+    n_have = df_fund['div_yield'].notna().sum()
+    cache_log.append(f"股息率: {n_have}只有数据, {time.time()-t0:.0f}s")
 
     print("\n" + "=" * 50)
     for msg in cache_log:
@@ -272,12 +291,105 @@ def run_sync():
     print("=" * 50)
 
 
+def run_dump(args):
+    """导出指定标的行情数据为 markdown"""
+    if not args:
+        print("用法: dump <代码>")
+        print("  例: dump 600519    # 贵州茅台 (A股+基本面)")
+        print("  例: dump 512800    # 银行ETF")
+        return
+
+    code = args[0]
+    import pandas as pd
+    os.makedirs('output', exist_ok=True)
+
+    # ── ETF ──
+    path_etf = 'data/etf.pkl'
+    if os.path.exists(path_etf):
+        df = pd.read_pickle(path_etf)
+        etf_codes = df.index.get_level_values('etf').unique()
+        if code in etf_codes:
+            from sector.sector import ETF_POOL
+            etf_names = dict(ETF_POOL)
+            name = etf_names.get(code, code)
+            sub = df[df.index.get_level_values('etf') == code]
+            out = f'output/dump_{code}.md'
+            lines = [f"# {name} ({code}) 行情数据\n",
+                     f"- 日期: {sub.index.get_level_values('date').min().date()} ~ {sub.index.get_level_values('date').max().date()}"
+                     f" ({sub.index.get_level_values('date').nunique()}天)",
+                     f"- 总行数: {len(sub)}\n",
+                     f"| 日期 | 开盘 | 最高 | 最低 | 收盘 | 成交量 |",
+                     f"|------|------|------|------|------|--------|"]
+            for (dt, _), row in sub.iterrows():
+                lines.append(f"| {dt.date()} | {row['open']:.4f} | {row['high']:.4f} | {row['low']:.4f} | {row['close']:.4f} | {row['volume']:.0f} |")
+            with open(out, 'w') as f:
+                f.write('\n'.join(lines))
+            print(f"  ✅ {out} ({len(sub)}行)")
+            return
+
+    # ── A 股 ──
+    path_data = 'data/stocks.pkl'
+    if os.path.exists(path_data):
+        df = pd.read_pickle(path_data)
+        stocks = df.index.get_level_values('stock').unique()
+        match = [s for s in stocks if s.startswith(code)]
+        if not match:
+            # 尝试不同后缀
+            for s in stocks:
+                sym = s.split('.')[0]
+                if sym == code:
+                    match = [s]
+                    break
+        if match:
+            stock = match[0]
+            from common import get_stock_name
+            name = get_stock_name(stock) or stock.split('.')[0]
+            sub = df[df.index.get_level_values('stock') == stock]
+            out = f'output/dump_{code}.md'
+
+            lines = [f"# {name} ({code}) 行情数据\n",
+                     f"- 日期: {sub.index.get_level_values('date').min().date()} ~ {sub.index.get_level_values('date').max().date()}"
+                     f" ({sub.index.get_level_values('date').nunique()}天)",
+                     f"- 总行数: {len(sub)}\n",
+                     f"| 日期 | 开盘 | 最高 | 最低 | 收盘 | 成交量 |",
+                     f"|------|------|------|------|------|--------|"]
+            for (dt, _), row in sub.iterrows():
+                lines.append(f"| {dt.date()} | {row['open']:.2f} | {row['high']:.2f} | {row['low']:.2f} | {row['close']:.2f} | {row['volume']:.0f} |")
+
+            # 基本面
+            fo_path = 'data/fundamentals.pkl'
+            if os.path.exists(fo_path):
+                fo = pd.read_pickle(fo_path)
+                if stock in fo.index:
+                    r = fo.loc[stock]
+                    lines.append(f"\n## 基本面数据\n")
+                    lines.append(f"| 指标 | 值 |")
+                    lines.append(f"|------|-----|")
+                    if pd.notna(r.get('bvps', None)):
+                        lines.append(f"| BVPS | {r['bvps']:.2f} |")
+                    if pd.notna(r.get('pb', None)):
+                        lines.append(f"| PB | {r['pb']:.2f} |")
+                    if pd.notna(r.get('roe', None)):
+                        lines.append(f"| ROE | {r['roe']:.1f}% |")
+                    if pd.notna(r.get('div_yield', None)):
+                        lines.append(f"| 股息率 | {r['div_yield']:.2f}% |")
+                    if pd.notna(r.get('fund_date', None)):
+                        lines.append(f"| 更新日期 | {r['fund_date']} |")
+
+            with open(out, 'w') as f:
+                f.write('\n'.join(lines))
+            print(f"  ✅ {out} ({len(sub)}行)")
+            return
+
+    print(f"  ❌ 未找到 {code}，检查代码是否正确或缓存是否完善")
+
+
 def run_clean():
     """删除所有缓存数据"""
     import glob
     cache_files = (
-        ['data_cache.pkl', 'etf_cache.pkl', '.fundamentals_cache.pkl'] +
-        glob.glob('.index_cache_*.pkl')
+        ['data/stocks.pkl', 'data/etf.pkl', 'data/fundamentals.pkl'] +
+        glob.glob('data/index_cache_*.pkl')
     )
     removed = 0
     for f in cache_files:
@@ -300,112 +412,157 @@ def dispatch(args):
 
     cmd = args[0]
 
-    if cmd == 'select' and len(args) >= 2:
+    # ── help ──
+    if cmd == 'help':
+        sub = args[1] if len(args) > 1 else None
+        print_help(sub)
+        return True
+
+    # ── select ──
+    if cmd == 'select':
+        if len(args) < 2 or args[1] == 'help':
+            print_help('select')
+            return True
         choice = args[1]
-        # 收集额外参数，区分 index_code 和 mode
         extra = args[2:] if len(args) > 2 else []
         kwargs = {}
-        rest = []
+        index_code = None
         for x in extra:
             if choice == '11' and x in ('pb_roe', 'pb_div'):
                 kwargs['mode'] = x
+            elif x.isdigit():
+                kwargs['top_n'] = int(x)
             else:
-                rest.append(x)
-        index_code = rest[0] if rest else None
+                index_code = x
         run_select(choice, index_code, **kwargs)
+        return True
 
-    elif cmd == 'backtest' and len(args) >= 2:
+    # ── backtest ──
+    if cmd == 'backtest':
+        if len(args) < 2 or args[1] == 'help':
+            print_help('backtest')
+            return True
         run_backtest(args[1])
+        return True
 
-    elif cmd == 'timing' and len(args) >= 2:
+    # ── timing ──
+    if cmd == 'timing':
+        if len(args) < 2 or args[1] == 'help':
+            print_help('timing')
+            return True
         choice = args[1]
         code = args[2] if len(args) > 2 else '000300.SH'
         run_timing(choice, code)
+        return True
 
-    elif cmd == 'sector':
-        sub = args[1] if len(args) > 1 else 'etf'
+    # ── sector ──
+    if cmd == 'sector':
+        if len(args) < 2 or args[1] == 'help':
+            print_help('sector')
+            return True
+        sub = args[1]
         run_sector(sub, *args[2:])
+        return True
 
-    elif cmd == 'pipeline':
-        run_pipeline()
+    # ── dump ──
+    if cmd == 'dump':
+        if len(args) < 2 or args[1] == 'help':
+            print_help('dump')
+            return True
+        run_dump(args[1:])
+        return True
 
-    elif cmd == 'sync':
+    # ── sync / clean ──
+    if cmd == 'sync':
         run_sync()
-
-    elif cmd == 'clean':
+        return True
+    if cmd == 'clean':
         run_clean()
+        return True
 
-    else:
-        return False
-    return True
+    return False
 
 
 # ─── 交互式菜单 ──────────────────────────────────────
 
-def menu():
-    while True:
-        print("\n" + "=" * 50)
-        print("  个股策略工具箱")
-        print("=" * 50)
+def print_help(cmd=None):
+    """分层帮助：cmd=None一级概览，cmd='select'等显示具体命令帮助"""
+    if cmd == 'select':
+        print("\n  select — α 选股策略")
+        print("  =========================")
+        print("  语法: select <策略> [板块] [只数]")
+        print("  例:   select 9 csi_chip 10")
         print()
-        print("  【数据管理】")
-        print("    sync                   — 同步 A 股 + ETF 数据到最新")
-        print("    clean                  — 删除所有缓存数据")
-        print()
-        print("  【Pipeline 全流程】①→②→③")
-        print("    pipeline")
-        print()
-        print("  【① 板块轮动】")
-        print("    sector etf              — ETF 动量排名 Top 5")
-        print("    sector history           — 月度轮动走势表")
-        print("    sector history week      — 周度轮动走势表")
-        print("    sector history day       — 每日轮动走势表")
-        print()
-        print("  【② α选股】")
         for num, _, name, desc in SELECTORS:
-            print(f"    select {num} {name:12s} — {desc}")
+            print(f"    {num}. {name:12s} — {desc}")
         print()
-        print("  【选股范围 (Universe)】支持额外参数指定范围")
-        print("    例: select 5 hs300     — 沪深300")
-        print("    例: select 5 sw_bank   — 申万银行")
-        print("    例: select 5 csi_finance — 中证金融")
-        print("    例: select 5 cyb       — 创业板指")
-        print("    例: select 5 zz2000    — 中证2000")
+        print("  [板块] 支持: hs300 / zz500 / sw_bank / csi_chip 等")
+        print("  不指定板块默认全A, 不指定只数默认10")
+        return
+
+    if cmd == 'sector':
+        print("\n  sector — 板块轮动")
+        print("  =========================")
+        print("  sector etf              — ETF 动量排名 Top 5")
+        print("  sector history [月|周|日] [期数] — 轮动走势表")
+        return
+
+    if cmd == 'timing':
+        print("\n  timing — 择时回测")
+        print("  =========================")
+        print("  timing <编号> <股票代码>")
+        print("  例: timing 1 600519.XSHG")
         print()
-        print("  【③ 择时回测】")
         for num, _, _, name, desc, _ in TIMING_STRATS:
-            print(f"    timing {num} {name:12s} — {desc}")
+            print(f"    {num}. {name:12s} — {desc}")
+        return
+
+    if cmd == 'backtest':
+        print("\n  backtest — 选股回测")
+        print("  =========================")
+        print("  backtest <编号>")
         print()
-        print("  【选股回测】")
         for num, _, name, desc in SELECTORS:
-            print(f"    backtest {num} {name:12s} — {desc}")
-        print()
-        print("  0. 退出")
-        print("=" * 50)
+            print(f"    {num}. {name:12s} — {desc}")
+        return
 
-        try:
-            raw = input("\n> ").strip()
-        except (EOFError, KeyboardInterrupt):
-            print()
-            break
+    if cmd == 'dump':
+        print("\n  dump — 导出行情数据")
+        print("  =========================")
+        print("  dump <股票/ETF代码>")
+        print("  例: dump 600519        # 贵州茅台 (含基本面)")
+        print("  例: dump 512800        # 银行ETF")
+        print("  输出到 output/dump_<代码>.md")
+        return
 
-        if not raw or raw == '0':
-            print("退出")
-            break
+    if cmd in ('sync', 'clean'):
+        print(f"\n  {cmd} — 数据管理")
+        print("  =========================")
+        print(f"  {cmd}")
+        return
 
-        if not dispatch(raw.split()):
-            print("无效命令，请输入 sync / clean / pipeline / select N / timing N code / sector / backtest N")
+    # ── 一级命令概览 ──
+    print()
+    print("  sync       同步数据到最新")
+    print("  clean      删除所有缓存")
+    print("  dump       导出个股/ETF行情")
+    print("  sector     板块轮动")
+    print("  select     α 选股")
+    print("  timing     择时回测")
+    print("  backtest   选股回测")
+    print()
+    print("  输入 help <命令> 查看详情")
 
 
 # ─── CLI 命令行模式 ────────────────────────────────────
 
 def main():
-    if len(sys.argv) < 2:
-        menu()
+    if len(sys.argv) < 2 or sys.argv[1] in ('-h', '--help'):
+        print_help()
         return
 
     if not dispatch(sys.argv[1:]):
-        menu()
+        print_help()
 
 
 if __name__ == '__main__':

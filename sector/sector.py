@@ -30,7 +30,7 @@ ETF_POOL = [
     ('510880', '红利ETF'), ('561580', '央企红利'), ('515450', '红利50'),
 ]
 
-ETF_CACHE = 'etf_cache.pkl'
+ETF_CACHE = 'data/etf.pkl'
 
 
 # ─── 数据获取 ───────────────────────────────────────
@@ -170,7 +170,7 @@ def select_stocks_from_sectors(etf_picks=None, top_n_etf=5, top_n_stock=3):
 
         # 从缓存取持仓股行情
         try:
-            df_cache = pd.read_pickle('data_cache.pkl')
+            df_cache = pd.read_pickle('data/stocks.pkl')
             mask = df_cache.index.get_level_values('stock').isin(stocks)
             df_s = df_cache[mask]
         except Exception:

@@ -7,12 +7,13 @@
 
 import os
 import time
+import threading
 import numpy as np
 import pandas as pd
 from common import *
 from common import _to_jqcode, resolve_universe, get_stock_name
 
-CACHE_FILE = 'data_cache.pkl'
+CACHE_FILE = 'data/stocks.pkl'
 
 
 def fetch_universe(index_code='000300', start='20250501', end=None, max_stocks=None):
@@ -53,11 +54,20 @@ def fetch_universe(index_code='000300', start='20250501', end=None, max_stocks=N
         print("首次构建全 A 股缓存...")
         _build_cache(start, end)
 
-    # 从缓存中过滤
     df_cache = pd.read_pickle(CACHE_FILE)
-    stocks = get_universe_stocks(index_code, date='20260225')
+
+    # 全A模式: 不过滤成分股
+    if index_code is None:
+        stocks = df_cache.index.get_level_values('stock').unique().tolist()
+        df = df_cache[df_cache.index.get_level_values('stock').isin(stocks)]
+        print(f"获取 {df.index.get_level_values('stock').nunique()} 只股票 (全A), "
+              f"{df.index.get_level_values('date').nunique()} 个交易日")
+        return df
+
+    # 按指数成分股过滤
+    stocks = get_universe_stocks(index_code, date=yesterday())
     if not stocks:
-        print(f"  成分股列表为空（JQData 限制），从全缓存取所有股票")
+        print(f"  成分股列表为空，从全缓存取所有股票")
         stocks = df_cache.index.get_level_values('stock').unique().tolist()
 
     if max_stocks:
@@ -80,88 +90,119 @@ def _has_trade_days(cached_end, want_end):
         return True
 
 
+def _get_all_stocks():
+    """获取全市场股票列表（沪市+深市，兼容北交所故障）"""
+    import akshare as ak
+    try:
+        df = ak.stock_info_a_code_name()
+        return df['code'].tolist()
+    except Exception:
+        pass
+    # 备用：沪市+深市
+    stocks = []
+    try:
+        df_sh = ak.stock_info_sh_name_code()
+        stocks.extend(df_sh['证券代码'].tolist())
+    except Exception:
+        pass
+    try:
+        df_sz = ak.stock_info_sz_name_code()
+        stocks.extend(df_sz['A股代码'].tolist())
+    except Exception:
+        pass
+    return stocks
+
+
 def _build_cache(start, end):
-    """全 A 股全量提取（AKShare 新浪源，前复权）"""
+    """全 A 股全量提取（AKShare 新浪源，前复权，16 线程并发）"""
     import akshare as ak
     import concurrent.futures
     silence(True)
 
-    # 获取全市场列表
-    df_list = ak.stock_info_a_code_name()
-    all_stocks = df_list['code'].tolist()
-    print(f"  共 {len(all_stocks)} 只 A 股")
+    all_stocks = _get_all_stocks()
+    if not all_stocks:
+        print("  ❌ 无法获取A股列表")
+        return
+    print(f"  共 {len(all_stocks)} 只 A 股, 启动 16 线程...")
 
     all_dfs = []
+    lock = threading.Lock()
     t0 = time.time()
 
-    def fetch_stock(sym):
+    def _fetch_one(sym_raw):
+        sym = str(sym_raw).split('.')[0]
         prefix = 'sh' if sym.startswith(('6', '9')) else 'sz'
         try:
             df = ak.stock_zh_a_daily(symbol=f'{prefix}{sym}', adjust='qfq',
                                       start_date=start, end_date=end)
             if not df.empty:
-                df['stock'] = _to_jqcode(sym)
+                df['stock'] = _to_jqcode(sym_raw)
                 return df[['date', 'stock', 'open', 'high', 'low', 'close', 'volume']]
         except Exception:
             pass
         return None
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as ex:
-        results = list(ex.map(fetch_stock, all_stocks))
-        for i, r in enumerate(results):
-            if r is not None:
-                all_dfs.append(r)
-            if (i + 1) % 500 == 0:
-                print(f"  进度: {i+1}/{len(all_stocks)} ({len(all_dfs)}成功, {time.time()-t0:.0f}s)")
+    with concurrent.futures.ThreadPoolExecutor(max_workers=16) as executor:
+        futures = [executor.submit(_fetch_one, s) for s in all_stocks]
+        for i, f in enumerate(concurrent.futures.as_completed(futures), 1):
+            result = f.result()
+            if result is not None:
+                with lock:
+                    all_dfs.append(result)
+            if i % 500 == 0:
+                print(f"  进度: {i}/{len(all_stocks)} 成功 {len(all_dfs)} 只, {time.time()-t0:.0f}s")
 
     if not all_dfs:
-        print("  AKShare 无数据")
+        print("  ❌ AKShare 无有效数据返回")
         return
 
     df_hist = pd.concat(all_dfs)
     df_hist['date'] = pd.to_datetime(df_hist['date'])
-    for col in ['open', 'high', 'low', 'close', 'volume']:
+    for col in ['open', 'close', 'low', 'high', 'volume']:
         df_hist[col] = df_hist[col].astype(float)
     df_hist = df_hist.set_index(['date', 'stock']).sort_index()
     pd.to_pickle(df_hist, CACHE_FILE)
-    print(f"  已保存 {CACHE_FILE} ({len(df_hist)}行, {df_hist.index.get_level_values('stock').nunique()}只)")
-
+    print(f"  ✅ 已保存 {CACHE_FILE} ({len(df_hist)}行, {df_hist.index.get_level_values("stock").nunique()}只)")
 
 def _supplement_cache(df_cache, cached_end, want_end):
-    """AKShare 增量补充缺失交易日数据"""
+    """AKShare 增量补充缺失交易日（前复权，16 线程并发）"""
     import akshare as ak
     import concurrent.futures
     silence(True)
 
-    df_list = ak.stock_info_a_code_name()
-    all_stocks = df_list['code'].tolist()
-    print(f"  补充 {len(all_stocks)} 只, {cached_end}~{want_end}...")
+    all_stocks = df_cache.index.get_level_values('stock').unique().tolist()
+    print(f"  补充 {len(all_stocks)} 只, {cached_end}~{want_end}, 启动 16 线程...")
 
     all_new = []
+    lock = threading.Lock()
     t0 = time.time()
+    start_str = cached_end.strftime('%Y%m%d')
+    end_str = want_end.strftime('%Y%m%d')
 
-    def fetch_stock(sym):
+    def _fetch_one(stock):
+        sym = stock.split('.')[0]
         prefix = 'sh' if sym.startswith(('6', '9')) else 'sz'
         try:
             df = ak.stock_zh_a_daily(symbol=f'{prefix}{sym}', adjust='qfq',
-                                      start_date=cached_end.strftime('%Y%m%d'),
-                                      end_date=want_end.strftime('%Y%m%d'))
+                                      start_date=start_str, end_date=end_str)
             if not df.empty:
                 df = df[pd.to_datetime(df['date']).dt.date > cached_end]
                 if not df.empty:
-                    df['stock'] = _to_jqcode(sym)
+                    df['stock'] = stock
                     return df[['date', 'stock', 'open', 'high', 'low', 'close', 'volume']]
         except Exception:
             pass
         return None
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as ex:
-        results = list(ex.map(fetch_stock, all_stocks))
-        for i, r in enumerate(results):
-            if r is not None:
-                all_new.append(r)
-            if (i + 1) % 500 == 0:
-                print(f"  进度: {i+1}/{len(all_stocks)} ({len(all_new)}成功, {time.time()-t0:.0f}s)")
+    with concurrent.futures.ThreadPoolExecutor(max_workers=16) as executor:
+        futures = [executor.submit(_fetch_one, s) for s in all_stocks]
+        for i, f in enumerate(concurrent.futures.as_completed(futures), 1):
+            result = f.result()
+            if result is not None:
+                with lock:
+                    all_new.append(result)
+            if i % 500 == 0:
+                print(f"  进度: {i}/{len(all_stocks)} ({len(all_new)}成功, {time.time()-t0:.0f}s)")
 
     if not all_new:
         print("  无需补充")

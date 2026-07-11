@@ -25,7 +25,7 @@ else:
     plt.rcParams['font.sans-serif'] = ['Noto Sans CJK SC', 'WenQuanYi Micro Hei', 'SimHei']
     plt.rcParams['axes.unicode_minus'] = False
 
-# ─── 全量选股范围（宽基指数 + 申万行业 + 中证行业）───
+# ─── 全量选股范围（宽基指数 + 申万行业 + 中证行业 + 中证主题）───
 # 缩写 → (AKShare代码, 中文名, 分类)
 UNIVERSE_MAP = {
     # 宽基指数
@@ -75,13 +75,69 @@ UNIVERSE_MAP = {
     'csi_info':      ('000915', '中证信息', '中证行业'),
     'csi_telecom':   ('000916', '中证电信', '中证行业'),
     'csi_utility':   ('000917', '中证公用', '中证行业'),
+    # 中证主题指数
+    'csi_bank':       ('399986', '中证银行', '中证主题'),
+    'csi_securities': ('399975', '中证证券', '中证主题'),
+    'csi_insurance':  ('399984', '中证保险', '中证主题'),
+    'csi_realestate': ('399985', '中证地产', '中证主题'),
+    'csi_wine':       ('399997', '中证白酒', '中证主题'),
+    'csi_med':        ('399989', '中证医疗', '中证主题'),
+    'csi_pharma':     ('399981', '中证创新药', '中证主题'),
+    'csi_media':      ('399971', '中证传媒', '中证主题'),
+    'csi_military':   ('399967', '中证军工', '中证主题'),
+    'csi_newenergy':  ('399808', '中证新能源', '中证主题'),
+    'csi_nev':        ('399976', '中证新能源汽车', '中证主题'),
+    'csi_pv':         ('931151', '中证光伏产业', '中证主题'),
+    'csi_semi':       ('931865', '中证半导体', '中证主题'),
+    'csi_ai':         ('930713', '中证人工智能', '中证主题'),
+    'csi_5g':         ('931079', '中证5G通信', '中证主题'),
+    'csi_consumer':   ('931068', '中证消费龙头', '中证主题'),
+    'csi_tech':       ('931087', '中证科技龙头', '中证主题'),
+    'csi_appliance':  ('930697', '中证家电', '中证主题'),
+    'csi_env':        ('000827', '中证环保', '中证主题'),
+    'csi_dividend':   ('000922', '中证红利', '中证主题'),
+    'csi_central':    ('000932', '中证央企', '中证主题'),
+    'csi_soe':        ('000955', '中证国企', '中证主题'),
+    'csi_robot':      ('931149', '中证机器人', '中证主题'),
+    'csi_digital':    ('931246', '中证数字经济', '中证主题'),
+    'csi_const':      ('930608', '中证基建工程', '中证主题'),
+    'csi_agri':       ('000949', '中证农业', '中证主题'),
+    'csi_tourism':    ('930630', '中证旅游', '中证主题'),
+    'csi_consumerele':('931877', '中证消费电子', '中证主题'),
+    'csi_communeq':   ('931160', '中证通信设备', '中证主题'),
+    'csi_materials':  ('931141', '中证新材料', '中证主题'),
+    'csi_ship':       ('931053', '中证船舶', '中证主题'),
+    'csi_aviation':   ('931150', '中证航空装备', '中证主题'),
+    'csi_chip':       ('H30007', '中证芯片产业', '中证主题'),
+    'csi_cloud':      ('930851', '中证云计算', '中证主题'),
+    'csi_infosec':    ('399998', '中证信息安全', '中证主题'),
+    'csi_bio':        ('930726', '中证生物医药', '中证主题'),
+    'csi_tcm':        ('930641', '中证中药', '中证主题'),
+    'csi_food':       ('931772', '中证食品饮料', '中证主题'),
+    'csi_coal':       ('H30533', '中证煤炭', '中证主题'),
+    'csi_rare':       ('930598', '中证稀土', '中证主题'),
+    'csi_power':      ('H30199', '中证电力', '中证主题'),
+    'csi_energy_eq':  ('931587', '中证储能', '中证主题'),
+    'csi_wind':       ('H30173', '中证风电', '中证主题'),
+    'csi_auto':       ('930997', '中证汽车', '中证主题'),
+    'csi_steel':      ('H30532', '中证钢铁', '中证主题'),
+    'csi_nonferrous': ('930607', '中证有色', '中证主题'),
+    'csi_hk_connect': ('931583', '中证港股通消费', '中证主题'),
+    'csi_meat':       ('001202', '中证畜牧', '中证主题'),
+    'csi_medical_eq': ('h30217', '中证医疗器械', '中证主题'),
+    'csi_chemical':   ('930612', '中证化工', '中证主题'),
+    'csi_water':      ('H30202', '中证水务', '中证主题'),
+    'csi_ecommerce':  ('931495', '中证电商', '中证主题'),
+    'csi_education':  ('931260', '中证教育', '中证主题'),
+    'csi_logistics':  ('H30190', '中证物流', '中证主题'),
+    'csi_light':      ('930770', '中证照明/LED', '中证主题'),
 }
 
 
 def resolve_universe(name):
     """将缩写或代码转为标准 numeric code（用于 ak.index_stock_cons）"""
     if not name:
-        return '000300'  # 默认沪深300
+        return None  # None → 全A模式
     key = name.lower().replace('-', '')
     if key in UNIVERSE_MAP:
         return UNIVERSE_MAP[key][0]
@@ -96,7 +152,7 @@ def cache_all_universes():
     ok = 0
     for abbr, (code, cname, ctype) in UNIVERSE_MAP.items():
         try:
-            stocks = get_universe_stocks(code, date='20260225')
+            stocks = get_universe_stocks(code, date=yesterday())
             if stocks:
                 ok += 1
                 print(f"  [{ok:2d}] {cname:8s} {code:>6s}  {len(stocks):>4d} 只 {abbr}")
@@ -113,7 +169,7 @@ def print_universe_menu():
         by_type.setdefault(ctype, []).append((abbr, code, cname))
 
     lines = []
-    for ctype in ['宽基', '申万行业', '中证行业']:
+    for ctype in ['宽基', '申万行业', '中证行业', '中证主题']:
         lines.append(f"  【{ctype}】")
         items = by_type.get(ctype, [])
         # 每行放4个
@@ -158,7 +214,7 @@ _NAME_CACHE = {}
 _NAME_CACHE_TRIED = False
 
 def get_stock_name(code):
-    """获取股票中文名称（缓存 stock_info_a_code_name 的结果）"""
+    """获取股票中文名称（缓存）"""
     global _NAME_CACHE, _NAME_CACHE_TRIED
     if not _NAME_CACHE_TRIED:
         import akshare as ak
@@ -167,7 +223,15 @@ def get_stock_name(code):
             for _, r in df.iterrows():
                 _NAME_CACHE[str(r['code'])] = r['name']
         except Exception:
-            pass
+            try:
+                df_sh = ak.stock_info_sh_name_code()
+                for _, r in df_sh.iterrows():
+                    _NAME_CACHE[str(r['证券代码'])] = r['证券简称']
+                df_sz = ak.stock_info_sz_name_code()
+                for _, r in df_sz.iterrows():
+                    _NAME_CACHE[str(r['A股代码'])] = r['A股简称']
+            except Exception:
+                pass
         _NAME_CACHE_TRIED = True
     sym = code.split('.')[0]
     return _NAME_CACHE.get(sym, '')
@@ -219,11 +283,14 @@ def GetStockDatApi(code, start='20250501', end=None):
         return pd.DataFrame()
 
 
-def get_universe_stocks(index_code='000300', date='20251231'):
+def get_universe_stocks(index_code='000300', date=None):
     """获取指数成分股列表（AKShare，带缓存）"""
+    from datetime import datetime, timedelta
+    if date is None:
+        date = (datetime.now() - timedelta(days=1)).strftime('%Y%m%d')
     import hashlib
     cache_key = hashlib.md5(f"{index_code}_{date}".encode()).hexdigest()[:12]
-    cache_file = f'.index_cache_{cache_key}.pkl'
+    cache_file = f'data/index_cache_{cache_key}.pkl'
 
     if os.path.exists(cache_file):
         stocks = pd.read_pickle(cache_file)
@@ -246,7 +313,7 @@ def get_universe_stocks(index_code='000300', date='20251231'):
     return []
 
 
-def fetch_multi_stock(codes, start='20250501', end='20260529'):
+def fetch_multi_stock(codes, start='20250501', end=None):
     """批量获取多只股票的日线数据，返回 MultiIndex (date, stock)"""
     all_dfs = []
     for code in codes:
@@ -271,7 +338,7 @@ def run_backtest(strategy_class, code, start, end, frequency='1d',
     params_str = f" 参数: {strategy_kwargs}" if strategy_kwargs else ""
     print(f"\n▶ {strategy_class.__name__}  {code}  {start}~{end}{params_str}")
 
-    data = GetStockDatApi(code, start, end, frequency)
+    data = GetStockDatApi(code, start, end)
     if data.empty:
         print("  数据为空，退出")
         return None, None
@@ -298,7 +365,7 @@ def run_backtest(strategy_class, code, start, end, frequency='1d',
     print_analysis(strat)
 
     if plot:
-        savefig = savefig or f'output/{strategy_class.__name__}.png'
+        savefig = savefig or f'output/png/{strategy_class.__name__}.png'
         os.makedirs('output', exist_ok=True)
         import matplotlib.dates as mdates
         import matplotlib.pyplot as plt
