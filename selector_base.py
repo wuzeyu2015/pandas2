@@ -14,9 +14,11 @@ from common import *
 from common import _to_jqcode, resolve_universe, get_stock_name
 
 CACHE_FILE = 'data/stocks.pkl'
+FACTOR_CACHE_FILE = 'data/stocks_with_factors.pkl'
 
 
-def fetch_universe(index_code='000300', start='20250501', end=None, max_stocks=None):
+def fetch_universe(index_code='000300', start='20250701', end=None,
+                   max_stocks=None, exclude_st=True, use_factors=True):
     """
     从全 A 股缓存中按指数过滤成分股数据
 
@@ -25,14 +27,26 @@ def fetch_universe(index_code='000300', start='20250501', end=None, max_stocks=N
         start: 开始日期
         end: 结束日期（默认昨日）
         max_stocks: 限制返回股票数
+        exclude_st: 是否过滤 ST/*ST/退市 股票
+        use_factors: 是否使用因子缓存 (stocks_with_factors.pkl)
     """
     if end is None:
         end = yesterday()
 
-    # 解析 index_code
+    # use_factors 模式：从因子缓存读取
+    if use_factors:
+        index_code = resolve_universe(index_code) if isinstance(index_code, str) else index_code
+        if not os.path.exists(FACTOR_CACHE_FILE):
+            print(f"  因子缓存不存在，自动生成中...")
+            from data.process import sync_factors
+            sync_factors()
+        df_cache = pd.read_pickle(FACTOR_CACHE_FILE)
+        print(f"  从 {FACTOR_CACHE_FILE} 读取")
+        return _filter_universe(df_cache, index_code, start, end, max_stocks, exclude_st)
+
+    # 原始模式：从 stocks.pkl 读取（缓存管理 + 过滤）
     index_code = resolve_universe(index_code) if isinstance(index_code, str) else index_code
 
-    # 检查缓存
     want_end = pd.Timestamp(end).date()
     need_build = True
 
@@ -48,24 +62,36 @@ def fetch_universe(index_code='000300', start='20250501', end=None, max_stocks=N
             if gap >= 5 or (gap > 0 and _has_trade_days(cached_end, want_end)):
                 print(f"缓存到 {cached_end}, 补充到 {want_end}...")
                 _supplement_cache(df_cache, cached_end, want_end)
-            need_build = False  # 补充完成后不重建
+            need_build = False
 
     if need_build:
         print("首次构建全 A 股缓存...")
         _build_cache(start, end)
 
     df_cache = pd.read_pickle(CACHE_FILE)
+    return _filter_universe(df_cache, index_code, start, end, max_stocks, exclude_st)
 
-    # 全A模式: 不过滤成分股
+
+def _filter_universe(df_cache, index_code, start, end, max_stocks, exclude_st):
+    """按日期、成分股、ST/黑名单/酒 过滤"""
+    start_ts = pd.Timestamp(start)
+    end_ts = pd.Timestamp(end)
+    df_cache = df_cache[(df_cache.index.get_level_values('date') >= start_ts) &
+                         (df_cache.index.get_level_values('date') <= end_ts)]
+
     if index_code is None:
         stocks = df_cache.index.get_level_values('stock').unique().tolist()
         df = df_cache[df_cache.index.get_level_values('stock').isin(stocks)]
+        if exclude_st:
+            df = df[~df.index.get_level_values('stock').map(lambda s: 'ST' in get_stock_name(s).upper() or '退' in get_stock_name(s))]
+        if BLACKLIST:
+            df = df[~df.index.get_level_values('stock').isin(BLACKLIST)]
+        df = df[~df.index.get_level_values("stock").map(lambda s: "酒" in get_stock_name(s))]
         print(f"获取 {df.index.get_level_values('stock').nunique()} 只股票 (全A), "
               f"{df.index.get_level_values('date').nunique()} 个交易日")
         return df
 
-    # 按指数成分股过滤
-    stocks = get_universe_stocks(index_code, date=yesterday())
+    stocks = get_universe_stocks(index_code)
     if not stocks:
         print(f"  成分股列表为空，从全缓存取所有股票")
         stocks = df_cache.index.get_level_values('stock').unique().tolist()
@@ -74,6 +100,11 @@ def fetch_universe(index_code='000300', start='20250501', end=None, max_stocks=N
         stocks = stocks[:max_stocks]
 
     df = df_cache[df_cache.index.get_level_values('stock').isin(stocks)]
+    if exclude_st:
+        df = df[~df.index.get_level_values('stock').map(lambda s: 'ST' in get_stock_name(s).upper() or '退' in get_stock_name(s))]
+    if BLACKLIST:
+        df = df[~df.index.get_level_values('stock').isin(BLACKLIST)]
+    df = df[~df.index.get_level_values("stock").map(lambda s: "酒" in get_stock_name(s))]
     print(f"获取 {df.index.get_level_values('stock').nunique()} 只股票, "
           f"{df.index.get_level_values('date').nunique()} 个交易日")
     return df
@@ -224,16 +255,12 @@ def _supplement_cache(df_cache, cached_end, want_end):
     print(f"  缓存已更新 ({len(df_full)}行)")
 
 
-# ─── 因子工具 ───────────────────────────────────────
-
-def zscore(s):
-    """横截面标准化 (中位数-MAD)"""
-    med = s.median()
-    mad = (s - med).abs().median() * 1.4826
-    return (s.clip(med - 3 * mad, med + 3 * mad) - med) / (mad + 1e-8)
+# ─── 因子工具（从 factor/tools 导入）───────────────
+from factor.tools import zscore
+from config import BLACKLIST
 
 
-def simulate_rebalance(df, signal_col, top_n=10, rebalance_months=1):
+def simulate_rebalance(df, signal_col, top_n=10, rebalance_freq='M', verbose=False, stop_loss_pct=0.10, stop_loss_atr=None):
     """
     模拟定期调仓
 
@@ -241,50 +268,112 @@ def simulate_rebalance(df, signal_col, top_n=10, rebalance_months=1):
         df: MultiIndex(date, stock) 数据
         signal_col: 信号列名
         top_n: 每期选股数
-        rebalance_months: 调仓间隔月数
+        rebalance_freq: 调仓频率，'M'=每月, 'W'=每周, '2W'=每两周
+        verbose: 打印调仓明细
+        stop_loss_pct: 止损阈值，如 0.15 表示跌破成本价15%清仓
 
     Returns:
         (portfolio_df, metrics_dict, latest_picks, signals)
     """
     dates = sorted(df.index.get_level_values('date').unique())
     prices = df['close'].unstack('stock')
+    atr = df['atr_14'].unstack('stock') if stop_loss_atr else None
 
-    monthly = pd.Series(dates).groupby(pd.Series(dates).dt.to_period('M')).last().tolist()
-    rebalance_dates = monthly[::rebalance_months]
+    # 按频率取调仓日（每个周期最后一个交易日）
+    idx = pd.DatetimeIndex(dates)
+    rebalance_dates = pd.Series(dates).groupby(idx.to_period(rebalance_freq)).last().tolist()
     signals = df[signal_col].unstack('stock')
 
     cash = 1_000_000.0
-    holdings = {}
+    pos = {}  # {stock: {'shares': N, 'cost': total_cost}}
     daily_values = []
     latest_picks = []
 
     for date in dates:
+        curr = prices.loc[date] if date in prices.index else None
+
+        # 止损检查（每日）
+        if curr is not None and (stop_loss_pct > 0 or stop_loss_atr):
+            for s in list(pos.keys()):
+                entry = pos[s]['cost'] / pos[s]['shares']
+                cp = curr[s] if s in curr.index and pd.notna(curr[s]) else None
+                if cp is None:
+                    continue
+                # ATR 动态止损优先
+                if stop_loss_atr and atr is not None:
+                    a = atr.loc[date, s] if s in atr.columns and pd.notna(atr.loc[date, s]) else None
+                    if a is not None and cp < entry - stop_loss_atr * a:
+                        sv = pos[s]['shares'] * cp
+                        profit = sv - pos[s]['cost']
+                        profit_pct = profit / pos[s]['cost'] * 100
+                        cash += sv
+                        if verbose:
+                            print(f"  \u26d4ATR\u6b62\u635f {get_stock_name(s):>8} {s:>12}  \u5356\u51fa\u4ef7 {cp:.2f}  ATR={a:.2f}  \u4e8f\u635f {profit_pct:.2f}%")
+                        del pos[s]
+                        continue
+                # 固定百分比止损
+                if stop_loss_pct > 0 and cp / entry - 1 < -stop_loss_pct:
+                    sv = pos[s]['shares'] * cp
+                    profit = sv - pos[s]['cost']
+                    profit_pct = profit / pos[s]['cost'] * 100
+                    cash += sv
+                    if verbose:
+                        print(f"  \u26d4\u6b62\u635f {get_stock_name(s):>8} {s:>12}  \u5356\u51fa\u4ef7 {cp:.2f}  \u4e8f\u635f {profit_pct:.2f}%")
+                    del pos[s]
+
+        # 调仓
         if date in rebalance_dates and date in signals.index:
             ranking = signals.loc[date].dropna().sort_values(ascending=False)
             picks = ranking.head(top_n).index.tolist()
             latest_picks = [(s, ranking[s]) for s in picks]
-            target_weight = 1.0 / len(picks)
+            if picks:
+                target_weight = 1.0 / len(picks)
 
-            sell_value = 0
-            for s in list(holdings.keys()):
-                if s not in picks and s in prices.columns and pd.notna(prices.loc[date, s]):
-                    sell_value += holdings[s] * prices.loc[date, s]
-                    del holdings[s]
-            cash += sell_value
-
-            for s in picks:
-                if s in prices.columns and pd.notna(prices.loc[date, s]):
-                    target_value = cash * target_weight
-                    holdings[s] = holdings.get(s, 0) + target_value / prices.loc[date, s]
-                    cash -= target_value
-            cash = max(cash, 0)
-
+                sell_value = 0
+                sold = []
+                for s in list(pos.keys()):
+                    if s in prices.columns and pd.notna(prices.loc[date, s]):
+                        cp = prices.loc[date, s]
+                        sv = pos[s]['shares'] * cp
+                        profit = sv - pos[s]['cost']
+                        profit_pct = profit / pos[s]['cost'] * 100
+                        sell_value += sv
+                        sold.append((s, cp, sv, profit_pct))
+                        del pos[s]
+                cash += sell_value
+    
+                bought = []
+                for s in picks:
+                    if s in prices.columns and pd.notna(prices.loc[date, s]):
+                        cp = prices.loc[date, s]
+                        target_value = cash * target_weight
+                        shares = target_value / cp
+                        pos[s] = {'shares': pos.get(s, {}).get('shares', 0) + shares,
+                                  'cost': pos.get(s, {}).get('cost', 0) + target_value}
+                        cash -= target_value
+                        bought.append((s, cp, shares, target_value))
+                cash = max(cash, 0)
+    
+                if verbose:
+                    total_value = cash + sum(pos[s]['shares'] * prices.loc[date, s]
+                                            for s in pos if s in prices.columns)
+                    ret_since_start = (total_value / 1_000_000 - 1) * 100
+                    print(f"\n  {date.date()}  {'='*40}")
+                    if sold:
+                        for s, cp, sv, pp in sold:
+                            sign = "+" if pp >= 0 else ""
+                            print(f"    \u5356\u51fa {get_stock_name(s):>8} {s:>12}  \u4ef7\u683c {cp:>8.2f}  \u6536\u5165 {sv:>8,.0f}  \u6536\u76ca {sign}{pp:.2f}%")
+                    print(f"    \u73b0\u91d1: {cash:>10,.0f}")
+                    for s, cp, shares, cost in bought:
+                        print(f"    \u4e70\u5165 {get_stock_name(s):>8} {s:>12}  \u4ef7\u683c {cp:>8.2f}  {shares:>6.0f}\u80a1  \u82b1\u8d39 {cost:>8,.0f}")
+                    print(f"    \u7ec4\u5408\u4ef7\u503c: {total_value:>10,.0f}  \u7d2f\u8ba1\u6536\u76ca: {ret_since_start:>+6.2f}%")
+    
         total = cash
-        for s, shares in list(holdings.items()):
+        for s, p in list(pos.items()):
             if s in prices.columns and pd.notna(prices.loc[date, s]):
-                total += shares * prices.loc[date, s]
+                total += p['shares'] * prices.loc[date, s]
             else:
-                del holdings[s]
+                del pos[s]
         daily_values.append(total)
 
     portfolio = pd.DataFrame({'value': daily_values}, index=dates)

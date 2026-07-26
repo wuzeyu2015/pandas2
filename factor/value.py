@@ -105,3 +105,24 @@ def calc_pb_div(stocks, pb_dict, div_dict):
     factors = pd.DataFrame.from_dict(data, orient='index')
     factors['score'] = zscore(factors['bp']) + zscore(factors['div'])
     return factors['score'].sort_values(ascending=False)
+
+
+def calc(df, mode='pb_roe'):
+    """
+    统一入口：接受 OHLCV DataFrame，返回 Series(stock → score)
+
+    Args:
+        df: MultiIndex(date, stock) OHLCV DataFrame
+        mode: 'pb_roe' 或 'pb_div'
+
+    Returns:
+        Series(stock → score)
+    """
+    stocks = df.index.get_level_values('stock').unique().tolist()
+    prices = df['close'].unstack('stock')
+
+    pb_dict, roe_dict, div_dict = load_fundamentals(stocks, prices, need_div=(mode == 'pb_div'))
+
+    if mode == 'pb_div':
+        return calc_pb_div(stocks, pb_dict, div_dict)
+    return calc_pb_roe(stocks, pb_dict, roe_dict)
