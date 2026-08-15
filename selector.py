@@ -1,58 +1,57 @@
 """
 选股调度入口 — 策略编号 → 信号列 → 排序输出
-"""
-from selector_base import *
-import factor.value as f_value
 
-# 策略配置: (显示名称, 信号列, 升序排列)
-STRATEGY_CONF = {
-    5:  ('动量选股',   'momentum_20',    False),
-    6:  ('低波动选股', 'lowvol_20',      False),
-    7:  ('多因子选股', 'multi_score',    False),
-    8:  ('短期反转',   'momentum_5',     True),
-    9:  ('超跌反弹',   'oversold_score', False),
-    10: ('均值回归',   'bb_z_20',        True),
-    11: ('价值选股',   None,             False),
-    12: ('趋势回调',   'trend_pullback_score', False),
-}
+策略逻辑统一在 strategy/ 目录中维护。
+"""
+from strategy.registry import get_strategy
+from selector_base import *
+import pandas as pd
 
 
 def run(strategy_num, index_code=None, top_n=10, **kwargs):
-    if strategy_num not in STRATEGY_CONF:
+    """按策略编号运行实时选股"""
+    try:
+        strategy = get_strategy(strategy_num)
+    except KeyError:
         print(f"无效策略编号: {strategy_num}")
         return []
 
-    label, signal_col, ascending = STRATEGY_CONF[strategy_num]
-    print(f"{label}")
+    print(f"{strategy.name}")
     print("=" * 60)
 
     df = fetch_universe(index_code=index_code)
     prices = df['close'].unstack('stock')
 
-    # ── 价值选股（特殊处理，读 fundamentals.pkl）──
-    if strategy_num == 11:
-        return _run_value(index_code, top_n, df, prices, **kwargs)
-
     # ── 超跌反弹（特殊展示因子明细）──
     if strategy_num == 9:
-        return _run_oversold(df, prices, label, top_n)
+        return _run_oversold(df, prices, strategy.name, top_n)
 
-    # ── 通用流程：读信号列 → 取最新一天 → 排序输出 ──
-    signal = df[signal_col]
-    # 取最新一天
-    dates = signal.index.get_level_values('date').unique()
-    signal = signal[signal.index.get_level_values('date') == dates[-1]].droplevel('date')
-    signal = signal.dropna()
+    # ── 价值选股（读 fundamentals.pkl）──
+    if strategy_num == 11:
+        return _run_value(df, prices, strategy.name, top_n, **kwargs)
 
+    # ── 通用流程 ──
+    signal = strategy.compute_signal(df)
+    signal = _latest_signal(signal)
     if signal.empty:
         print("  无符合条件的标的")
         return []
 
-    ranking = signal.sort_values(ascending=ascending)
+    ranking = signal.sort_values(ascending=False)
     picks = [(s, ranking[s]) for s in ranking.head(top_n).index]
-    print_latest_picks(picks, prices, label)
+    print_latest_picks(picks, prices, strategy.name)
     print()
     return picks
+
+
+def _latest_signal(signal):
+    """取 MultiIndex(date, stock) 信号的最新一天；stock-only 信号直接返回"""
+    if signal.index.nlevels == 1:
+        return signal.dropna()
+    dates = signal.index.get_level_values('date').unique()
+    signal = signal[signal.index.get_level_values('date') == dates[-1]]
+    signal = signal.droplevel('date')
+    return signal.dropna()
 
 
 def _run_oversold(df, prices, label, top_n):
@@ -60,7 +59,6 @@ def _run_oversold(df, prices, label, top_n):
     last = df.index.get_level_values('date').max()
     sub = df[df.index.get_level_values('date') == last]
 
-    # 读取预计算列（去掉 date 层级，只剩 stock）
     factors = pd.DataFrame({
         'bias': sub['bias_20'].droplevel('date'),
         'rsi': sub['rsi_6'].droplevel('date'),
@@ -90,7 +88,7 @@ def _run_oversold(df, prices, label, top_n):
     return picks
 
 
-def _run_value(index_code, top_n, df, prices, **kwargs):
+def _run_value(df, prices, label, top_n, **kwargs):
     """价值选股：读取 fundamentals.pkl"""
     import factor.value as fv
     mode = kwargs.get('mode', 'pb_roe')

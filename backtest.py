@@ -1,152 +1,69 @@
 """
-选股策略回测引擎 — 历史模拟 + 收益曲线
+选股策略回测引擎 — 委托给 core.BacktestRunner
+
+每个策略变成一行配置，策略逻辑在 strategy/ 中维护。
 """
 import sys
-from selector_base import *
-import factor.value as f_value
+from core.backtest_runner import BacktestRunner
 
+# 策略回测配置: (strategy_num, max_stocks, 颜色, stop_loss_pct, stop_loss_atr)
+BACKTEST_CONF = {
+    'momentum':        (5,  300, 'blue',      0,     None),
+    'lowvol':          (6,  300, 'green',     0,     None),
+    'multi':           (7,  300, 'purple',    0,     None),
+    'reversal':        (8,  300, 'orange',    0,     None),
+    'oversold':        (9,  500, 'red',       0.10,  0),
+    'meanrevert':      (10, 500, 'brown',     0,     None),
+    'value':           (11, 500, 'darkgreen', 0,     None),
+    'trend_pullback':  (12, 500, 'cyan',      0,     None),
+}
 
-# ─── 信号列映射 ─────────────────────────────────────
-SIGNAL_COL = {
-    'momentum': 'momentum_20',
-    'lowvol':   'lowvol_20',
-    'multi':    'multi_score',
-    'reversal': 'momentum_5',
-    'oversold': 'oversold_score',
-    'meanrevert': 'bb_z_20',
-    'trend_pullback': 'trend_pullback_score',
+STRATEGY_NAMES = {
+    'momentum':       '动量选股 (Momentum)',
+    'lowvol':         '低波动选股 (Low Volatility)',
+    'multi':          '多因子选股 (Momentum + LowVol)',
+    'reversal':       '短期反转 (Reversal)',
+    'oversold':       '超跌反弹 (Oversold)',
+    'meanrevert':     '均值回归 (Mean Revert)',
+    'value':          '价值选股 (Value)',
+    'trend_pullback': '趋势回调 (Trend Pullback)',
+}
+
+IMG_NAMES = {
+    'momentum':       'backtest_momentum.png',
+    'lowvol':         'backtest_lowvol.png',
+    'multi':          'backtest_multi.png',
+    'reversal':       'backtest_reversal.png',
+    'oversold':       'backtest_oversold.png',
+    'meanrevert':     'backtest_meanrevert.png',
+    'value':          'backtest_value.png',
+    'trend_pullback': 'backtest_trend_pullback.png',
 }
 
 
-def run_momentum():
-    print("动量选股 — 历史回测")
-    print("=" * 60)
-    df = fetch_universe(max_stocks=300)
-    df['signal'] = df['momentum_20']
-    _do_backtest(df, "动量选股 (Momentum)", 'backtest_momentum.png')
-
-
-def run_lowvol():
-    print("低波动选股 — 历史回测")
-    print("=" * 60)
-    df = fetch_universe(max_stocks=300)
-    df['signal'] = df['lowvol_20']
-    _do_backtest(df, "低波动选股 (Low Volatility)", 'backtest_lowvol.png', 'green')
-
-
-def run_multi():
-    print("多因子选股 — 历史回测")
-    print("=" * 60)
-    df = fetch_universe(max_stocks=300)
-    df['signal'] = df['multi_score']
-    _do_backtest(df, "多因子选股 (Momentum + LowVol)", 'backtest_multi.png', 'purple')
-
-
-def run_reversal():
-    print("短期反转 — 历史回测")
-    print("=" * 60)
-    df = fetch_universe(max_stocks=300)
-    # momentum_5 是 5 日收益率，取负使跌幅最大→信号最高
-    df['signal'] = -df['momentum_5']
-    _do_backtest(df, "短期反转 (Reversal)", 'backtest_reversal.png', 'orange')
-
-
-def run_oversold():
-    """回测超跌反弹：阈值过滤 + oversold_score"""
-    print("超跌反弹 — 历史回测")
-    print("=" * 60)
-    df = fetch_universe(max_stocks=500)
-    dates = sorted(df.index.get_level_values('date').unique())
-    idx = pd.DatetimeIndex(dates)
-    rebalance_dates = pd.Series(dates).groupby(idx.to_period('M')).last().tolist()
-
-    signal_df = pd.DataFrame(index=df.index)
-    signal_df['signal'] = 0.0
-    for dt in rebalance_dates:
-        sub = df[df.index.get_level_values('date') == dt]
-        if sub.empty:
-            continue
-        bias = sub['bias_20']
-        rsi = sub['rsi_6']
-        dd = sub['dd_20']
-        score = sub['oversold_score']
-        # 阈值: 乖离率<-5%, RSI<30, 回撤>15%
-        mask = (bias < -0.05) & (rsi < 30) & (dd > 0.15)
-        for idx in sub.index[mask]:
-            signal_df.loc[idx, 'signal'] = score.loc[idx]
-
-    df['signal'] = signal_df['signal']
-    df = df.dropna(subset=['signal'])
-    if (df['signal'] == 0).all():
-        print("  回测区间无满足条件的标的")
+def _run_backtest(name):
+    """按名称执行回测"""
+    if name not in BACKTEST_CONF:
+        print(f"未知策略: {name}")
         return
-    _do_backtest(df, "超跌反弹 (Oversold)", 'backtest_oversold.png', 'red',
-                 stop_loss_atr=0, stop_loss_pct=0.1)
-
-
-def run_meanrevert():
-    print("均值回归 — 历史回测")
+    num, max_stocks, color, sl_pct, sl_atr = BACKTEST_CONF[name]
+    print(f"{STRATEGY_NAMES[name]}")
     print("=" * 60)
-    df = fetch_universe(max_stocks=500)
-    # bb_z_20 越负越超卖，取负使最超卖→信号最高
-    df['signal'] = -df['bb_z_20']
-    _do_backtest(df, "均值回归 (Mean Revert)", 'backtest_meanrevert.png', 'brown')
+    runner = BacktestRunner(
+        strategy_num=num, top_n=1, max_stocks=max_stocks,
+        stop_loss_pct=sl_pct, stop_loss_atr=sl_atr,
+    )
+    runner.run(img_file=IMG_NAMES[name], name=STRATEGY_NAMES[name], color=color)
 
 
-def run_value():
-    """回测价值选股：读 fundamentals.pkl"""
-    print("价值选股 — 历史回测")
-    print("=" * 60)
-    df = fetch_universe(max_stocks=500)
-    stocks = df.index.get_level_values('stock').unique().tolist()
-    prices = df['close'].unstack('stock')
-    pb_dict, roe_dict, _ = f_value.load_fundamentals(stocks, prices)
-    scores = f_value.calc_pb_roe(stocks, pb_dict, roe_dict)
-    df['signal'] = scores  # stock-only Series, broadcast to all dates
-    _do_backtest(df, "价值选股 (Value)", 'backtest_value.png', 'darkgreen')
-
-
-def run_trend_pullback():
-    """回测趋势回调：趋势向上+短期回调"""
-    print("趋势回调 — 历史回测")
-    print("=" * 60)
-    df = fetch_universe(max_stocks=500)
-    df['signal'] = df['trend_pullback_score']
-    _do_backtest(df, "趋势回调 (Trend Pullback)", 'backtest_trend_pullback.png', 'cyan')
-
-
-# ─── 共用 ────────────────────────────────────────────
-
-def _do_backtest(df, name, img_file, color='blue', stop_loss_pct=0, stop_loss_atr=None):
-    """回测 + 报告 + 绘图"""
-    portfolio, metrics, picks, signals = simulate_rebalance(
-        df, signal_col='signal', top_n=1, verbose=True, stop_loss_pct=stop_loss_pct,
-        stop_loss_atr=stop_loss_atr)
-    print_selector_report(name, metrics)
-    prices = df['close'].unstack('stock')
-    print_latest_picks(picks, prices, name)
-    _plot(portfolio, f'{name} — 组合净值曲线', f'output/png/{img_file}', color)
-
-
-def _plot(portfolio, title, savepath, color='blue'):
-    """绘制收益曲线"""
-    import matplotlib.pyplot as plt
-    import matplotlib.dates as mdates
-    fig, ax = plt.subplots(figsize=(14, 6))
-    ax.plot(portfolio.index, portfolio['value'], label='组合净值', linewidth=1.5, color=color)
-    ax.fill_between(portfolio.index, 1_000_000, portfolio['value'], alpha=0.15, color=color)
-    ax.set_title(title)
-    ax.set_xlabel('日期')
-    ax.set_ylabel('组合价值 (元)')
-    ax.legend()
-    ax.grid(alpha=0.3)
-    ax.xaxis.set_major_formatter(mdates.DateFormatter('%Y-%m'))
-    ax.xaxis.set_major_locator(mdates.MonthLocator(interval=2))
-    plt.setp(ax.xaxis.get_majorticklabels(), rotation=45, ha='right')
-    plt.tight_layout()
-    plt.savefig(savepath, dpi=150)
-    print(f"图表保存: {savepath}")
-    plt.close()
+def run_momentum():       _run_backtest('momentum')
+def run_lowvol():         _run_backtest('lowvol')
+def run_multi():          _run_backtest('multi')
+def run_reversal():       _run_backtest('reversal')
+def run_oversold():       _run_backtest('oversold')
+def run_meanrevert():     _run_backtest('meanrevert')
+def run_value():          _run_backtest('value')
+def run_trend_pullback(): _run_backtest('trend_pullback')
 
 
 if __name__ == '__main__':
@@ -163,4 +80,4 @@ if __name__ == '__main__':
     if fn:
         fn()
     else:
-        print(f"用法: python backtest.py [momentum|lowvol|multi|...|5|6|7|8|9|10|11]")
+        print(f"用法: python backtest.py [momentum|lowvol|multi|...|5|6|7|8|9|10|11|12]")

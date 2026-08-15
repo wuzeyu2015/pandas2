@@ -13,7 +13,6 @@
     python run.py select 5 zz500 20      # 中证500 动量选股 (取20只)
     python run.py select 11 pb_roe 5     # 价值选股 PB-ROE Top 5
     python run.py backtest 5             # 动量选股回测
-    python run.py timing 1 600519        # 双均线择时
     python run.py sector etf             # ETF轮动
     python run.py sector history         # 板块历史
 """
@@ -34,13 +33,6 @@ SELECTORS = [
     ('12', '趋势回调', '趋势向上+短期回调'),
 ]
 
-TIMING_STRATS = [
-    ('1', 'timing.ma_cross', 'MaCrossStrategy', '双均线交叉', '金叉买入/死叉卖出', {'fast': 10, 'slow': 30}),
-    ('2', 'timing.breakout', 'BreakoutStrategy', '通道突破', '突破N日高点买入/跌破低点卖出', {'period': 20, 'exit_period': 10}),
-    ('3', 'timing.macd_strategy', 'MacdStrategy', 'MACD 策略', 'MACD金叉/死叉', {'fast': 12, 'slow': 26, 'signal': 9}),
-    ('4', 'timing.bollinger', 'BollingerStrategy', '布林带', '下轨买入/上轨卖出', {'period': 20, 'devfactor': 2.0}),
-]
-
 
 # ─── 调度函数 ─────────────────────────────────────────
 
@@ -59,19 +51,6 @@ def run_backtest(choice):
     import backtest
     fn_name = f'run_{mapping.get(choice, "multi")}'
     getattr(backtest, fn_name)()
-
-
-def run_timing(choice, code):
-    """运行择时回测"""
-    import importlib
-    for num, mod_name, cls_name, *_ in TIMING_STRATS:
-        if num == choice:
-            mod = importlib.import_module(mod_name)
-            cls = getattr(mod, cls_name)
-            from common import run_backtest
-            run_backtest(cls, code=code, start='20250501', end=None)
-            return
-    print("\n无效选择")
 
 
 def run_sector(cmd, *args):
@@ -374,16 +353,6 @@ def dispatch(args):
         run_backtest(args[1])
         return True
 
-    # ── timing ──
-    if cmd == 'timing':
-        if len(args) < 2 or args[1] == 'help':
-            print_help('timing')
-            return True
-        choice = args[1]
-        code = args[2] if len(args) > 2 else '000300.SH'
-        run_timing(choice, code)
-        return True
-
     # ── sector ──
     if cmd == 'sector':
         if len(args) < 2 or args[1] == 'help':
@@ -447,16 +416,6 @@ def print_help(cmd=None):
         print("\n  sector history [月|周|日] [期数] — 轮动走势表")
         return
 
-    if cmd == 'timing':
-        print("\n\n  timing — 择时回测")
-        print("\n  =========================")
-        print("\n  timing <编号> <股票代码>")
-        print("\n  例: timing 1 600519.XSHG")
-        print()
-        for num, _, _, name, desc, _ in TIMING_STRATS:
-            print(f"    {num}. {name:12s} — {desc}")
-        return
-
     if cmd == 'backtest':
         print("\n\n  backtest — 选股回测")
         print("\n  =========================")
@@ -502,7 +461,6 @@ def print_help(cmd=None):
     print("\n  dump        导出个股/ETF行情")
     print("\n  sector      板块轮动")
     print("\n  select      α 选股")
-    print("\n  timing      择时回测")
     print("\n  backtest    选股回测")
     print()
     print("\n  输入 help <命令> 查看详情")

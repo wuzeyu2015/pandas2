@@ -1,8 +1,9 @@
 """价值因子：PB-ROE / 破净高股息"""
-from selector_base import *
-from selector_base import _to_jqcode, resolve_universe, get_stock_name
+import os
 import pandas as pd
 import numpy as np
+from common import get_stock_name, _to_jqcode, resolve_universe
+from factor.tools import zscore
 
 FO_CACHE = 'data/fundamentals.pkl'
 
