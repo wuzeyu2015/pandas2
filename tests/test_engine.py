@@ -22,14 +22,16 @@ def synthetic_df():
         'close': np.random.randn(n) * 5 + 100,  # 有一定波动
         'volume': np.random.randint(1_000_000, 10_000_000, n),
         'atr_14': np.random.randn(n) * 0.5 + 2.0,
+        # 原始指标 (合成打分由策略自算)
         'momentum_20': np.random.randn(n) * 0.1,
-        'lowvol_20': np.random.randn(n) * 0.01 - 0.02,
-        'multi_score': np.random.randn(n),
+        'momentum_60': np.random.randn(n) * 0.1,
         'momentum_5': np.random.randn(n) * 0.05,
-        'oversold_score': np.random.randn(n) * 0.5,
+        'lowvol_20': np.random.randn(n) * 0.01 - 0.02,
+        'bias_20': np.random.randn(n) * 0.1,
+        'rsi_6': np.random.randn(n) * 20 + 50,
+        'dd_20': np.random.randn(n) * 0.1 + 0.1,
         'bb_z_20': np.random.randn(n),
-        'trend_pullback_score': np.random.choice(
-            [np.nan] + list(np.random.randn(10)), size=n),
+        'ma_60': np.random.randn(n) * 5 + 100,
     }
     return pd.DataFrame(data, index=index)
 

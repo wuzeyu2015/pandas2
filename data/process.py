@@ -2,7 +2,7 @@
 数据二次处理入口：调用 factor.factory 计算因子列，生成 stocks_with_factors.pkl
 
 用法:
-    python run.py sync factors
+    python main.py sync factors
 """
 import os
 import pandas as pd
@@ -11,11 +11,11 @@ from factor.factory import compute_factors, FACTOR_FILE
 
 def sync_factors():
     """
-    由 python run.py sync factors 调用
+    由 python main.py sync factors 调用
     读 stocks.pkl → 算因子列 → 存 stocks_with_factors.pkl
     """
     if not os.path.exists('data/stocks.pkl'):
-        print("  stocks.pkl 不存在，请先运行 python run.py sync")
+        print("  stocks.pkl 不存在，请先运行 python main.py sync")
         return
 
     print("  读 stocks.pkl ...")

@@ -7,6 +7,10 @@ BLACKLIST = {
 }
 # 在这里加代码: '601963.XSHG'
 
+# ─── 退市/仙股 过滤阈值 ─────────────────────────────
+MIN_PRICE = 1.0           # 最新价低于此值 → 退市/仙股, 剔除 (A股面值退市线)
+MAX_STALE_DAYS = 30       # 距窗口末尾超过此天数无交易 → 停牌/退市, 剔除
+
 # ─── 全量选股范围（宽基指数 + 申万行业 + 中证行业 + 中证主题）───
 # 缩写 → (AKShare代码, 中文名, 分类)
 UNIVERSE_MAP = {
@@ -117,10 +121,12 @@ UNIVERSE_MAP = {
 
 
 def resolve_universe(name):
-    """将缩写或代码转为标准 numeric code"""
+    """将缩写或代码转为标准 numeric code; None/'all' → 全A"""
     if not name:
         return None  # None → 全A模式
     key = name.lower().replace('-', '')
+    if key in ('all', 'all_a', '全a'):
+        return None  # 'all' → 全A模式
     if key in UNIVERSE_MAP:
         return UNIVERSE_MAP[key][0]
     return name.split('.')[0]  # 去后缀

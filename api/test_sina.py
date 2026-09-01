@@ -1,7 +1,7 @@
 """
 AKShare API 接口测试 — 覆盖生产代码用到的全部 11 个接口
 
-参考: common.py / selector_base.py / selector_sector.py / selector_value.py / run.py
+参考: common.py / selector_base.py / selector_sector.py / selector_value.py / main.py
 """
 import time
 import akshare as ak
@@ -55,7 +55,7 @@ if __name__ == '__main__':
     test("中证金融", lambda: ak.index_stock_cons(symbol='000914'))
     test("中证芯片", lambda: ak.index_stock_cons(symbol='H30007'))
 
-    # 6. ETF 日线行情 — selector_sector.py / run.py
+    # 6. ETF 日线行情 — selector_sector.py / main.py
     print("\n--- fund_etf_hist_sina (ETF日线) ---")
     test("银行ETF(512800)", lambda: ak.fund_etf_hist_sina(symbol='sh512800'))
     test("芯片ETF(159995)", lambda: ak.fund_etf_hist_sina(symbol='sz159995'))
@@ -66,12 +66,12 @@ if __name__ == '__main__':
     test("银行ETF持仓", lambda: ak.fund_portfolio_hold_em(symbol='512800', date='2026'))
     test("芯片ETF持仓", lambda: ak.fund_portfolio_hold_em(symbol='159995', date='2026'))
 
-    # 8. 财务摘要(BVPS/ROE) — run.py
+    # 8. 财务摘要(BVPS/ROE) — main.py
     print("\n--- stock_financial_abstract (财务摘要) ---")
     test("贵州茅台", lambda: ak.stock_financial_abstract(symbol='600519'))
     test("招商银行", lambda: ak.stock_financial_abstract(symbol='600036'))
 
-    # 9. 分红数据 — run.py
+    # 9. 分红数据 — main.py
     print("\n--- stock_dividend_cninfo (分红) ---")
     test("贵州茅台", lambda: ak.stock_dividend_cninfo(symbol='600519'))
     test("招商银行", lambda: ak.stock_dividend_cninfo(symbol='600036'))

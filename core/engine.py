@@ -52,6 +52,7 @@ class BacktestEngine:
         """执行回测"""
         dates = sorted(df.index.get_level_values('date').unique())
         prices = df['close'].unstack('stock')
+        prices_val = prices.ffill()  # 估值用: 停牌/缺口日沿用最后价格
 
         # 调仓日
         idx_idx = pd.DatetimeIndex(dates)
@@ -107,7 +108,29 @@ class BacktestEngine:
                 picks = ranking.head(self._top_n).index.tolist()
                 latest_picks = [(s, ranking[s]) for s in picks]
 
-                if picks:
+                if not picks:
+                    # 无合格信号 → 空仓持现金
+                    if verbose and portfolio.positions:
+                        print(f"\n  {date.date()}  {'='*40}")
+                        print(f"    无合格信号, 清仓持现金")
+                    for s in list(portfolio.positions.keys()):
+                        if s in prices.columns and pd.notna(prices.loc[date, s]):
+                            cp = prices.loc[date, s]
+                            sv = portfolio.sell_all(s, cp, date, reason='rebalance')
+                            pnl = portfolio.trades[-1].pnl_pct if portfolio.trades else 0
+                            if verbose:
+                                name = _get_name(s)
+                                print(f"    卖出 {name:>8} {s:>12}  价格 {cp:>8.2f}  收入 {sv:>8,.0f}  收益 {pnl:+.2f}%")
+
+                elif set(portfolio.positions.keys()) == set(picks):
+                    # 持仓与目标一致 → 无需交易(避免同股空转)
+                    if verbose:
+                        total_val = portfolio.total_value(prices_val.loc[date])
+                        ret_since_start = (total_val / self._initial_cash - 1) * 100
+                        print(f"\n  {date.date()}  {'='*40}")
+                        print(f"    持仓不变, 跳过调仓  组合价值: {total_val:>10,.0f}  累计收益: {ret_since_start:>+6.2f}%")
+
+                else:
                     target_weight = 1.0 / len(picks)
 
                     # 卖出所有持仓
@@ -129,7 +152,7 @@ class BacktestEngine:
                             bought.append((s, cp, shares, target_value))
 
                     if verbose:
-                        total_val = portfolio.total_value(curr)
+                        total_val = portfolio.total_value(prices_val.loc[date])
                         ret_since_start = (total_val / self._initial_cash - 1) * 100
                         print(f"\n  {date.date()}  {'='*40}")
                         for s, cp, sv, pp in sold:
@@ -144,7 +167,7 @@ class BacktestEngine:
                         print(f"    组合价值: {total_val:>10,.0f}  累计收益: {ret_since_start:>+6.2f}%")
 
             # ── 每日价值 ──
-            total = portfolio.total_value(curr) if curr is not None else portfolio.cash
+            total = portfolio.total_value(prices_val.loc[date]) if date in prices_val.index else portfolio.cash
             daily_values.append(total)
 
         # ── 计算指标 ──

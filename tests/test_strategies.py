@@ -41,16 +41,14 @@ class TestStrategySignals:
         data = {
             'close': np.random.randn(len(index)) * 10 + 100,
             'momentum_20': np.random.randn(len(index)) * 0.1,
+            'momentum_60': np.random.randn(len(index)) * 0.1,
             'lowvol_20': np.random.randn(len(index)) * 0.01 - 0.02,
-            'multi_score': np.random.randn(len(index)),
             'momentum_5': np.random.randn(len(index)) * 0.05,
-            'oversold_score': np.random.randn(len(index)) * 0.5,
             'bb_z_20': np.random.randn(len(index)),
             'bias_20': np.random.randn(len(index)) * 0.1,
             'rsi_6': np.random.randn(len(index)) * 20 + 50,
             'dd_20': np.random.randn(len(index)) * 0.1 + 0.1,
-            'trend_pullback_score': np.random.choice(
-                [np.nan] + list(np.random.randn(10) * 0.5), size=len(index)),
+            'ma_60': np.random.randn(len(index)) * 10 + 100,
         }
         df = pd.DataFrame(data, index=index)
         return df

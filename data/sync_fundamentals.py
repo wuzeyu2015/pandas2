@@ -2,14 +2,14 @@
 import os, time, threading
 import pandas as pd
 from common import yesterday
-from selector_base import CACHE_FILE
+from core.data import data_feed
 
 FO_CACHE = 'data/fundamentals.pkl'
 
 
 def sync_fundamentals():
     """同步 BVPS / PB / ROE 基本面数据"""
-    df_cache = pd.read_pickle(CACHE_FILE)
+    df_cache = pd.read_pickle(data_feed.cache_file)
     all_stocks = df_cache.index.get_level_values('stock').unique().tolist()
     prices = df_cache['close'].unstack('stock')
     log = []
@@ -80,7 +80,7 @@ def sync_dividend(df_fund):
     """同步股息率"""
     import concurrent.futures
     from common import yesterday
-    prices = pd.read_pickle(CACHE_FILE)['close'].unstack('stock')
+    prices = pd.read_pickle(data_feed.cache_file)['close'].unstack('stock')
 
     print(f"  全量更新 {len(df_fund)} 只, 启动 16 线程...")
     import akshare as ak

@@ -1,7 +1,7 @@
 """
 AKShare API 接口测试 — 覆盖生产代码用到的全部 11 个接口
 
-参考: common.py / selector_base.py / selector_sector.py / selector_value.py / run.py
+参考: common.py / selector_base.py / selector_sector.py / selector_value.py / main.py
 """
 import time
 import akshare as ak

@@ -2,7 +2,7 @@
 import os, time
 import pandas as pd
 from common import yesterday
-from selector_base import _supplement_cache, _build_cache, CACHE_FILE
+from core.data import data_feed
 
 
 def sync_a_shares():
@@ -11,17 +11,17 @@ def sync_a_shares():
     want_end = pd.Timestamp(yesterday()).date()
     log = []
 
-    if not os.path.exists(CACHE_FILE):
+    if not os.path.exists(data_feed.cache_file):
         print("  缓存不存在，首次构建...")
-        _build_cache('20250501', yesterday())
-        df = pd.read_pickle(CACHE_FILE)
+        data_feed._build_cache('20250501', yesterday())
+        df = pd.read_pickle(data_feed.cache_file)
         log.append(f"A股: 新建 ({df.index.get_level_values('date').nunique()}天, {df.index.get_level_values('stock').nunique()}只)")
     else:
-        df = pd.read_pickle(CACHE_FILE)
+        df = pd.read_pickle(data_feed.cache_file)
         cached_end = df.index.get_level_values('date').max().date()
         if cached_end < want_end:
-            _supplement_cache(df, cached_end, want_end)
-            df = pd.read_pickle(CACHE_FILE)
+            data_feed._supplement_cache(df, cached_end, want_end)
+            df = pd.read_pickle(data_feed.cache_file)
             log.append(f"A股: {df.index.get_level_values('date').max().date()} ({len(df)}行)")
         else:
             log.append(f"A股: 已最新 ({cached_end})")

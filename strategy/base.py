@@ -35,3 +35,17 @@ class Strategy(ABC):
         （如超跌反弹的每期阈值过滤）。
         """
         return self.compute_signal(df)
+
+    def backtest_defaults(self) -> dict:
+        """回测默认参数（可覆写）。"""
+        return {'max_stocks': 300, 'stop_loss_pct': 0.0, 'stop_loss_atr': None}
+
+    def display_picks(self, picks: list, prices: pd.DataFrame, df: pd.DataFrame = None):
+        """
+        展示选股结果。默认用通用表格。
+
+        覆盖此方法用于展示策略特有的因子明细列
+        （如超跌反弹的乖离率/RSI/回撤）。
+        """
+        from core.report import Reporter
+        Reporter.print_latest_picks(picks, prices, self.name)

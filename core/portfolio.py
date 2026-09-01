@@ -120,13 +120,11 @@ class Portfolio:
     # ─── 估值 ──────────────────────────────────
 
     def total_value(self, prices: pd.Series) -> float:
-        """现金 + 所有持仓市值。prices: stock → price"""
+        """现金 + 所有持仓市值。prices: stock → price (停牌日由引擎传 ffill 后价格)"""
         mv = 0.0
         for s, p in list(self._positions.items()):
             if s in prices.index and pd.notna(prices[s]):
                 mv += p.shares * prices[s]
-            else:
-                del self._positions[s]
         return self._cash + mv
 
     def summary(self, current_value: float) -> dict:

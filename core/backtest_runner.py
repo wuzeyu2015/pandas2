@@ -4,14 +4,15 @@ from typing import Optional
 from strategy.base import Strategy
 from strategy.registry import get_strategy
 from core.engine import BacktestEngine, BacktestResult
-from selector_base import fetch_universe, print_selector_report, print_latest_picks
+from core.data import data_feed
+from core.report import Reporter
 
 
 class BacktestRunner:
     """一键回测：取数据 + 跑引擎 + 打印报告 + 绘图"""
 
     def __init__(self, strategy_num: int, top_n: int = 1,
-                 max_stocks: int = 300,
+                 max_stocks: Optional[int] = None,
                  stop_loss_pct: float = 0.0,
                  stop_loss_atr: Optional[float] = None):
         self._strategy = get_strategy(strategy_num)
@@ -28,14 +29,17 @@ class BacktestRunner:
         return self._strategy
 
     def run(self, img_file: str, name: str, color: str = 'blue',
-            verbose: bool = True, index_code: str = '000300') -> BacktestResult:
+            verbose: bool = True, index_code: Optional[str] = None) -> BacktestResult:
         """执行完整回测流程"""
-        df = fetch_universe(index_code=index_code, max_stocks=self._max_stocks)
+        df = data_feed.fetch_universe(index_code=index_code, max_stocks=self._max_stocks)
         result = self._engine.run(df, verbose=verbose)
 
-        print_selector_report(name, result.metrics)
+        Reporter.print_selector_report(name, result.metrics)
         prices = df['close'].unstack('stock')
-        print_latest_picks(result.latest_picks, prices, name)
+        if result.latest_picks:
+            Reporter.print_latest_picks(result.latest_picks, prices, name)
+        else:
+            print(f"\n▶ {name} — 最新持仓: 空仓 (无合格信号, 持现金)")
         _plot_equity_curve(result.daily_values, name, img_file, color)
         return result
 

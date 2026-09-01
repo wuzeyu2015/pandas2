@@ -65,15 +65,15 @@ class TestPortfolio:
         p.sell_all('600519.XSHG', 110.0, sell_date, reason='stop_loss')
         assert p.trades[-1].reason == 'stop_loss'
 
-    def test_total_value_removes_missing_stock(self):
-        """总价值计算时自动移除退市股票"""
+    def test_total_value_keeps_missing_stock(self):
+        """总价值计算时不删除持仓 (停牌由引擎用 ffill 价格估值, 市值暂不计)"""
         p = Portfolio(1_000_000.0)
         date = pd.Timestamp('2026-01-15')
         p.buy('000002.XSHE', 10.0, 50_000.0, date)
-        # 不包含 000002 的 prices → 该持仓被删除
+        # 不包含 000002 的 prices → 持仓保留, 该股市值不计
         prices = pd.Series({'other': 100.0})
         tv = p.total_value(prices)
-        assert p.position_count == 0
+        assert p.position_count == 1
         assert abs(tv - 950_000.0) < 0.01
 
     def test_multiple_buys(self):

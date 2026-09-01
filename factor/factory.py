@@ -3,7 +3,7 @@
 
 用法:
     from factor.factory import compute_factors
-    df = compute_factors(df)  # 追加 19 个因子列到 DataFrame
+    df = compute_factors(df)  # 追加 19 个原始指标因子列(合成打分在各 strategy 里自算)
 
 输出文件：
     data/stocks_with_factors.pkl (由 data/process.sync_factors 调用)
@@ -11,7 +11,6 @@
 import time
 import numpy as np
 import pandas as pd
-from factor.tools import zscore
 
 FACTOR_FILE = 'data/stocks_with_factors.pkl'
 
@@ -110,50 +109,6 @@ def compute_factors(df):
 
     # ========== ATR ==========
     _assign(df, _calc_atr(high, low, close, 14), 'atr_14')
-
-    # ========== 多因子合成 ==========
-    # 对 momentum_20 和 lowvol_20 做每日横截面 zscore → 等权平均
-    mom_2d = df['momentum_20'].unstack('stock')
-    vol_2d = df['lowvol_20'].unstack('stock')
-    dates = mom_2d.index.intersection(vol_2d.index)
-    records = []
-    for dt in dates:
-        factors = pd.DataFrame({'mom': mom_2d.loc[dt], 'vol': vol_2d.loc[dt]}).dropna()
-        if factors.empty:
-            continue
-        for col in factors.columns:
-            factors[col] = zscore(factors[col])
-        for stock, score in factors.mean(axis=1).items():
-            records.append((dt, stock, score))
-    if records:
-        multi = pd.DataFrame(records, columns=['date', 'stock', 'score'])
-        df['multi_score'] = multi.set_index(['date', 'stock'])['score']
-
-    # ========== 超跌反弹合成 ==========
-    # zscore(-bias_20) + zscore(-rsi_6) + zscore(dd_20)，每日横截面
-    bias_2d = df['bias_20'].unstack('stock')
-    rsi_2d = df['rsi_6'].unstack('stock')
-    dd_2d = df['dd_20'].unstack('stock')
-    oversold_2d = (bias_2d.apply(lambda x: zscore(-x), axis=1) +
-                   rsi_2d.apply(lambda x: zscore(-x), axis=1) +
-                   dd_2d.apply(lambda x: zscore(x), axis=1))
-    _assign(df, oversold_2d, 'oversold_score')
-
-    # ========== 趋势回调组合因子 ==========
-    # 条件: 趋势向上 + 短期回调 + 非极端超卖
-    close_2d = df['close'].unstack('stock')
-    ma60_2d = df['ma_60'].unstack('stock')
-    cond1 = close_2d > ma60_2d                     # 中长期趋势向上
-    cond2 = df['momentum_60'].unstack('stock') > 0  # 60日正收益
-    cond3 = df['rsi_14'].unstack('stock') < 40      # 短期超卖
-    cond4 = df['bias_20'].unstack('stock') < -0.05  # 偏离均线<-5%
-    cond5 = df['momentum_5'].unstack('stock') < -0.08  # 近期回调>8%
-    mask = cond1 & cond2 & cond3 & cond4 & cond5
-
-    tp_score = (df['momentum_5'].unstack('stock').apply(lambda x: zscore(-x), axis=1) +
-                df['bias_20'].unstack('stock').apply(lambda x: zscore(-x), axis=1))
-    tp_score = tp_score.where(mask)  # 不满足条件的设为 NaN
-    _assign(df, tp_score, 'trend_pullback_score')
 
     # ========== 均量 ==========
     for w in [5, 20]:
